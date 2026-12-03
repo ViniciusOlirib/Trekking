@@ -15,7 +15,7 @@ Carro autônomo Ackermann que larga no semáforo verde, navega de esquina em esq
 **In scope:**
 
 - Percepção: semáforo (sequência vermelho → amarelo → verde, HSV + confirmação temporal) e placas (YOLO + classificador, 6 classes).
-- Mission Manager (FSM): `WAIT_TRAFFIC_LIGHT`, `NAVIGATE_TO_WAYPOINT`, `DETECT_CORNER_SIGN`, `COMPUTE_NEXT_WAYPOINT`, `FINISHED`, `FAILSAFE`.
+- Mission Manager (FSM): `WAIT_TRAFFIC_LIGHT`, `NAVIGATE_TO_WAYPOINT`, `DETECT_CORNER_SIGN`, `CORNER_WAIT_SIGN`, `FINISHED`, `FAILSAFE`; o cálculo da próxima esquina é a ação da transição "placa confirmada".
 - Navegação por esquinas no grafo da arena, com escolha de saída pela placa.
 - Odometria Ackermann por encoders.
 - Três backends atrás de `RobotBackend` / `CameraSource`: `Esp32I2cBackend` + `RealSenseCamera`, `MockEsp32Backend` + câmera sintética, `GazeboBackend`.
@@ -154,3 +154,4 @@ Python 3.12, NumPy, OpenCV; PyTorch + Ultralytics (placas); ROS 2 Jazzy + Gazebo
 |---|---|---|
 | 2026-12-03 | 6.1: modo padrão da ponte = 2 | O modo 1 não transmite esterço; decisão D8 aprovada pelo humano |
 | 2026-12-03 | Seção 8: testes rodam no `.venv` | O teste de carga real dos pesos exige torch, que só existe no `.venv` (Cycle 1, observação 9.6) |
+| 2026-12-03 | Seção 2: `CORNER_WAIT_SIGN` vira estado e `COMPUTE_NEXT_WAYPOINT` vira ação da transição "placa confirmada" | Curva fluida com placa confirmada na aproximação e espera segura sem placa; decisão D13 aprovada pelo humano (Cycle 3) |

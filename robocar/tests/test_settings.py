@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import shutil
 
@@ -7,8 +8,10 @@ from robocar.bridge.protocol import DriveMode
 from robocar.settings import (
     CONFIG_DIR,
     ConfigError,
+    check_mission_compatibility,
     load_bridge,
     load_camera,
+    load_mission,
     load_navigation,
     load_traffic_light,
     load_vehicle,
@@ -23,6 +26,7 @@ from robocar.signs.detector import Route
     (load_traffic_light, "traffic_light.json"),
     (load_navigation, "navigation.json"),
     (load_vision, "vision.json"),
+    (load_mission, "mission.json"),
 ])
 def test_real_configs_load(loader, name):
     assert loader(CONFIG_DIR / name) is not None
@@ -143,3 +147,65 @@ def test_missing_file_and_invalid_json_raise_config_error(tmp_path):
     broken.write_text("{", encoding="utf-8")
     with pytest.raises(ConfigError, match="JSON"):
         load_bridge(broken)
+
+
+def test_mission_values_and_types():
+    mission = load_mission(CONFIG_DIR / "mission.json")
+    assert mission.sign_confirm_count == 3 and isinstance(mission.sign_confirm_count, int)
+    assert mission.sign_depth_range_m == (0.3, 3.0)
+    assert mission.finish_radius_m == 0.35
+
+
+@pytest.mark.parametrize("key, value", [
+    ("perception_period_s", 0),
+    ("camera_stale_timeout_s", -1.0),
+    ("sign_vote_window_s", 0),
+    ("sign_wait_timeout_s", 0),
+    ("finish_radius_m", 0),
+    ("sign_window_min_m", 0),
+    ("sign_window_min_m", 2.5),
+    ("sign_min_confidence", 0),
+    ("sign_min_confidence", 1.2),
+    ("sign_confirm_count", 0),
+    ("sign_confirm_count", 2.5),
+    ("min_corners_before_finish", 0),
+    ("sign_depth_range_m", [3.0, 0.3]),
+    ("sign_depth_range_m", [0, 3.0]),
+    ("camera_stale_timeout_s", 0.1),
+    ("sign_vote_window_s", 0.19),
+])
+def test_mission_rule_violations_name_the_key(tmp_path, key, value):
+    path = write_modified(tmp_path, "mission.json", lambda data: data.update({key: value}))
+    with pytest.raises(ConfigError, match=key):
+        load_mission(path)
+
+
+def test_mission_rejects_unknown_and_missing_keys(tmp_path):
+    with pytest.raises(ConfigError, match="surprise"):
+        load_mission(write_modified(tmp_path, "mission.json", lambda data: data.update(surprise=1)))
+    with pytest.raises(ConfigError, match="finish_radius_m"):
+        load_mission(write_modified(tmp_path, "mission.json", lambda data: data.pop("finish_radius_m")))
+
+
+def test_real_mission_navigation_and_vision_configs_are_compatible():
+    mission = load_mission(CONFIG_DIR / "mission.json")
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    vision = load_vision(CONFIG_DIR / "vision.json")
+    check_mission_compatibility(mission, navigation, vision.sign_detector.confidence)
+
+
+@pytest.mark.parametrize("arrival_key", ["corner_turn_radius_m", "goal_tolerance_m"])
+def test_window_minimum_must_exceed_the_navigator_arrival_tolerance(arrival_key):
+    mission = load_mission(CONFIG_DIR / "mission.json")
+    navigation = dataclasses.replace(load_navigation(CONFIG_DIR / "navigation.json"),
+                                     **{arrival_key: mission.sign_window_min_m})
+    with pytest.raises(ConfigError, match="sign_window_min_m"):
+        check_mission_compatibility(mission, navigation)
+
+
+def test_mission_confidence_must_not_be_below_the_detector_threshold():
+    mission = load_mission(CONFIG_DIR / "mission.json")
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    with pytest.raises(ConfigError, match="sign_min_confidence"):
+        check_mission_compatibility(mission, navigation, mission.sign_min_confidence + 0.1)
+    check_mission_compatibility(mission, navigation, mission.sign_min_confidence)

@@ -24,6 +24,7 @@ def navigator_heading_to(navigation_config, vehicle, target, start):
     return navigator
 
 
+LEFT_EXIT_XY = (-1.0, 1.1)
 WEST_ARRIVAL = ((3.5, 4.0, math.pi), Corner("edge", -1.0, 4.0))
 SOUTH_ARRIVAL = ((-1.0, 4.0, -math.pi / 2), Corner("interior", -1.0, 1.1))
 
@@ -76,10 +77,11 @@ def test_set_sign_replaces_the_next_target(navigation_config, vehicle):
     navigator = CircuitNavigator(navigation_config, vehicle)
     navigator.start(Pose(3.5, 4.0, math.pi))
     exit_corner = navigator.set_sign(Route.STRAIGHT)
-    far_pose = Pose(-1.0, 4.0, math.pi)
-    assert navigator.update(far_pose).state is NavState.CORNER_REACHED
-    step = navigator.update(far_pose)
+    step = navigator.update(Pose(-1.0, 4.0, math.pi))
+    assert step.state is NavState.DRIVING
+    assert step.passed_corner == navigation_config.waypoints[0]
     assert step.target == exit_corner
+    assert step.command.speed_m_s > 0
 
 
 def test_set_sign_requires_an_active_route(navigation_config, vehicle):
@@ -147,15 +149,54 @@ def test_idle_before_start_and_after_stop_returns_stop_command(navigation_config
     assert navigator.update(pose).state is NavState.IDLE
 
 
-def test_reaching_a_corner_reports_it_then_drives_to_the_next(navigation_config, vehicle):
+def test_corner_without_sign_holds_until_set_sign_then_drives_to_the_exit(navigation_config, vehicle):
     navigator = CircuitNavigator(navigation_config, vehicle)
     navigator.start(Pose(3.5, 4.0, math.pi))
     first = navigation_config.waypoints[0]
-    reached = navigator.update(Pose(first.x_m + 0.1, first.y_m, math.pi))
+    pose = Pose(first.x_m + 0.1, first.y_m, math.pi)
+    reached = navigator.update(pose)
     assert reached.state is NavState.CORNER_REACHED and reached.target == first
     assert reached.command == DriveCommand(0.0, 0.0)
-    following = navigator.update(Pose(first.x_m + 0.1, first.y_m, -math.pi / 2))
-    assert following.state is NavState.DRIVING and following.target == navigation_config.waypoints[1]
+    assert reached.passed_corner is None
+    held = navigator.update(pose)
+    assert held.state is NavState.CORNER_REACHED and held.command == DriveCommand(0.0, 0.0)
+    exit_corner = navigator.set_sign(Route.LEFT)
+    following = navigator.update(pose)
+    assert following.state is NavState.DRIVING
+    assert following.passed_corner == first
+    assert following.target == exit_corner and (exit_corner.x_m, exit_corner.y_m) == LEFT_EXIT_XY
+    assert following.command.speed_m_s > 0
+
+
+def test_a_second_sign_at_the_same_corner_is_rejected_until_the_corner_is_passed(navigation_config, vehicle):
+    navigator = CircuitNavigator(navigation_config, vehicle)
+    navigator.start(Pose(3.5, 4.0, math.pi))
+    navigator.set_sign(Route.LEFT)
+    with pytest.raises(RuntimeError, match="já aplicada"):
+        navigator.set_sign(Route.RIGHT)
+    navigator.update(Pose(-1.0, 4.0, math.pi))
+    navigator.set_sign(Route.STRAIGHT)
+
+
+def test_target_follows_the_route_as_corners_are_passed(navigation_config, vehicle):
+    navigator = CircuitNavigator(navigation_config, vehicle)
+    navigator.start(Pose(3.5, 4.0, math.pi))
+    assert navigator.target == navigation_config.waypoints[0]
+    exit_corner = navigator.set_sign(Route.LEFT)
+    navigator.update(Pose(-1.0, 4.0, math.pi))
+    assert navigator.target == exit_corner
+
+
+def test_sign_exit_at_the_end_of_the_route_is_an_ordinary_corner_not_the_finish(navigation_config, vehicle):
+    last = navigation_config.waypoints[-1]
+    navigator = navigator_heading_to(navigation_config, vehicle, last, (0.0, 4.0, 0.0))
+    exit_corner = navigator.set_sign(Route.RIGHT)
+    assert exit_corner != last
+    step = navigator.update(Pose(last.x_m, last.y_m, 0.0))
+    assert step.state is NavState.DRIVING and step.passed_corner == last
+    at_exit = navigator.update(Pose(exit_corner.x_m, exit_corner.y_m, 0.0))
+    assert at_exit.state is NavState.CORNER_REACHED
+    assert at_exit.command == DriveCommand(0.0, 0.0)
 
 
 def test_final_corner_finishes_with_stop_command(navigation_config, vehicle):

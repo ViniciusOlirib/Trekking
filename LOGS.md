@@ -23,3 +23,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - Navegador guia o carro até a esquina pelos bytes do protocolo I2C (CRC, watchdog, odometria) contra um ESP32 simulado; firmware e pesos intocados.
 - Revisão 2 com travas T1–T4 do humano. Bloqueio na revisão 2 por `I001` do ruff em dois arquivos fora do escopo, resolvido na revisão 3 só com ordenação de imports.
 - M2 concluído, aguarda confirmação do humano. L-001 e L-007 resolvidos; L-010 e L-011 adicionados.
+
+## Cycle 3, Mission Manager (FSM), confirmação de placas e fail-safe (2026-12-03)
+
+- Missão offline completa sobre o mock: espera o verde, confirma placas, faz as curvas sem parar e termina na largada em 36,78 s simulados, a 0,343 m do início, após 4 esquinas. Fail-safe em 11 causas, sem retomada. 291 testes.
+- Decisões D12–D15 e travas T1–T3 do humano, aprovadas. Emenda D13 aplicada a `PROJECT.md` seção 2 (`CORNER_WAIT_SIGN` vira estado). Aceito na revisão 1, sem bloqueios.
+- M3 concluído, aguarda confirmação do humano. `L-002` resolvido; `L-010` atualizado (comando de pytest do README); `L-013` adicionado (`manager.py` com 382 linhas).

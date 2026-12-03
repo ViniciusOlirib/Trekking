@@ -25,10 +25,31 @@ Em um computador com GPU, instale `torch` e `torchvision` da variante CUDA corre
 
 ```bash
 .venv/bin/python -m pytest -q
-.venv/bin/python -m ruff check src tests
+.venv/bin/python -m ruff check src tests --no-cache
 ```
 
 O carro só liga depois de preencher os campos `todo` de `config/vehicle.json`: o carregador recusa o arquivo enquanto houver valor nulo.
+
+## Missão
+
+`robocar.mission.MissionManager` conduz a prova em seis estados, com um ciclo de controle a 50 Hz (`command_rate_hz` em `config/bridge.json`):
+
+| Estado | O que faz |
+|---|---|
+| `WAIT_TRAFFIC_LIGHT` | Parado, lê só o semáforo e espera o verde. |
+| `NAVIGATE_TO_WAYPOINT` | Segue para a próxima esquina sem ler a câmera. |
+| `DETECT_CORNER_SIGN` | Lê placas na janela de aproximação da esquina e confirma por votos. |
+| `CORNER_WAIT_SIGN` | Chegou sem placa: para e espera a confirmação, até o timeout. |
+| `FINISHED` | Voltou à largada depois de `min_corners_before_finish` esquinas. |
+| `FAILSAFE` | Link, flags do ESP32, câmera, placa sem saída ou timeout: para o carro e não retoma. |
+
+Com a placa confirmada antes da esquina, a curva é feita sem parar. Os limiares ficam em `config/mission.json`: `sign_min_confidence` decide quais leituras votam e `sign_detector.confidence` em `config/vision.json` decide quais o detector entrega.
+
+A missão completa roda offline sobre o ESP32 simulado:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_mission_closed_loop.py tests/test_mission_failsafe.py
+```
 
 ## Simulação
 

@@ -430,6 +430,66 @@ def load_navigation(path: Path = CONFIG_DIR / "navigation.json") -> NavigationCo
 
 
 @dataclass(frozen=True)
+class MissionConfig:
+    """Limiares da máquina de estados da missão. Tempos em s, distâncias e profundidades em m."""
+    perception_period_s: float
+    camera_stale_timeout_s: float
+    sign_window_min_m: float
+    sign_window_max_m: float
+    sign_min_confidence: float
+    sign_confirm_count: int
+    sign_vote_window_s: float
+    sign_depth_range_m: tuple[float, float]
+    sign_wait_timeout_s: float
+    min_corners_before_finish: int
+    finish_radius_m: float
+
+
+def load_mission(path: Path = CONFIG_DIR / "mission.json") -> MissionConfig:
+    root = _open(path)
+    window_min_m = root.number("sign_window_min_m", gt=0)
+    window_max_m = root.number("sign_window_max_m", gt=0)
+    if not window_min_m < window_max_m:
+        raise ConfigError(f"{path.name}: chave 'sign_window_min_m' deve ser < 'sign_window_max_m', "
+                          f"recebeu {window_min_m} e {window_max_m}")
+    config = MissionConfig(
+        perception_period_s=root.number("perception_period_s", gt=0),
+        camera_stale_timeout_s=root.number("camera_stale_timeout_s", gt=0),
+        sign_window_min_m=window_min_m,
+        sign_window_max_m=window_max_m,
+        sign_min_confidence=root.number("sign_min_confidence", gt=0, le=1),
+        sign_confirm_count=root.integer("sign_confirm_count", ge=1),
+        sign_vote_window_s=root.number("sign_vote_window_s", gt=0),
+        sign_depth_range_m=root.ordered_pair("sign_depth_range_m", gt=0),
+        sign_wait_timeout_s=root.number("sign_wait_timeout_s", gt=0),
+        min_corners_before_finish=root.integer("min_corners_before_finish", ge=1),
+        finish_radius_m=root.number("finish_radius_m", gt=0),
+    )
+    root.finish()
+    if not config.camera_stale_timeout_s > config.perception_period_s:
+        raise ConfigError(f"{path.name}: chave 'camera_stale_timeout_s' deve ser > 'perception_period_s', "
+                          f"recebeu {config.camera_stale_timeout_s} e {config.perception_period_s}")
+    minimum_window_s = (config.sign_confirm_count - 1) * config.perception_period_s
+    if config.sign_vote_window_s < minimum_window_s:
+        raise ConfigError(f"{path.name}: chave 'sign_vote_window_s' deve ser >= (sign_confirm_count - 1) * "
+                          f"perception_period_s = {minimum_window_s}, recebeu {config.sign_vote_window_s}")
+    return config
+
+
+def check_mission_compatibility(mission: MissionConfig, navigation: NavigationConfig,
+                                detector_confidence: float | None = None) -> None:
+    """Levanta `ConfigError` se os configs da missão, da navegação e do detector se contradizem."""
+    arrival_m = max(navigation.corner_turn_radius_m, navigation.goal_tolerance_m)
+    if not mission.sign_window_min_m > arrival_m:
+        raise ConfigError(f"mission.json: chave 'sign_window_min_m'={mission.sign_window_min_m} deve ser maior que a "
+                          f"tolerância de chegada da navegação ({arrival_m} m, navigation.json "
+                          f"'corner_turn_radius_m' e 'goal_tolerance_m')")
+    if detector_confidence is not None and mission.sign_min_confidence < detector_confidence:
+        raise ConfigError(f"mission.json: chave 'sign_min_confidence'={mission.sign_min_confidence} está abaixo do "
+                          f"limiar do detector ({detector_confidence}) e seria ignorada")
+
+
+@dataclass(frozen=True)
 class SignDetectorConfig:
     """Detector de placas. `confidence=None` usa o limiar do manifesto dos pesos."""
     backend: str

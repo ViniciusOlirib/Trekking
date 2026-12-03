@@ -7,15 +7,20 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "bridge.json", "camera.json", "traffic_light.json")
+CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "bridge.json", "camera.json", "traffic_light.json",
+           "mission.json")
 FORBIDDEN_TOKENS = ("serial", "ttyACM", '"T1 ')
 CORE_FILES = ("kinematics.py", "odometry.py", "navigation.py", "traffic_light.py", "signs/*.py")
+MISSION_FORBIDDEN_TOP_LEVEL = ("smbus2", "pyrealsense2", "rclpy")
+MISSION_INDEPENDENT_FILES = ("traffic_light.py", "navigation.py", "odometry.py", "signs/*.py")
 CONCRETE_BACKENDS = ("robocar.bridge.esp32_i2c", "robocar.bridge.mock_esp32", "robocar.camera.realsense")
 MODULES = [
     "robocar.signs", "robocar.traffic_light", "robocar.traffic_light_cli", "robocar.navigation",
     "robocar.image_input", "robocar.settings", "robocar.kinematics", "robocar.odometry",
     "robocar.bridge.protocol", "robocar.bridge.backend", "robocar.bridge.esp32_i2c",
     "robocar.bridge.mock_esp32", "robocar.camera.source", "robocar.camera.realsense",
+    "robocar.mission", "robocar.mission.manager", "robocar.mission.perception", "robocar.mission.runner",
+    "robocar.mission.sign_vote",
 ]
 
 
@@ -108,3 +113,17 @@ def test_navigation_takes_only_the_command_type_from_the_bridge_backend():
     bridge_imports = {name for name in imported_names(SRC / "robocar/navigation.py")
                       if name.startswith("robocar.bridge")}
     assert bridge_imports == {"robocar.bridge.backend", "robocar.bridge.backend.DriveCommand"}
+
+
+def test_mission_does_not_import_concrete_backends_or_hardware_libraries():
+    mission_paths = list((SRC / "robocar/mission").glob("*.py"))
+    offenders = [f"{path.relative_to(SRC)}: {name}" for path in mission_paths for name in imported_names(path)
+                 if name in CONCRETE_BACKENDS or name.split(".")[0] in MISSION_FORBIDDEN_TOP_LEVEL]
+    assert mission_paths and offenders == []
+
+
+def test_detectors_navigation_and_odometry_do_not_import_the_mission():
+    paths = [path for pattern in MISSION_INDEPENDENT_FILES for path in (SRC / "robocar").glob(pattern)]
+    offenders = [f"{path.relative_to(SRC)}: {name}" for path in paths for name in imported_names(path)
+                 if name.startswith("robocar.mission")]
+    assert paths and offenders == []

@@ -33,11 +33,15 @@ class NoValidExitError(RuntimeError):
 
 @dataclass(frozen=True)
 class NavigationStep:
-    """Resultado de um ciclo: estado, comando a enviar, esquina-alvo e distância até ela em m."""
+    """Resultado de um ciclo: estado, comando a enviar, esquina-alvo e distância até ela em m.
+
+    `passed_corner` é a esquina que este ciclo acabou de deixar para trás (curva feita com placa aplicada).
+    """
     state: NavState
     command: DriveCommand
     target: Corner
     distance_to_target_m: float
+    passed_corner: Corner | None = None
 
 
 def _clamp(value: float, low: float, high: float) -> float:
@@ -53,9 +57,10 @@ def _cardinal_direction(dx_m: float, dy_m: float) -> tuple[int, int]:
 class CircuitNavigator:
     """Percorre `config.waypoints` na ordem. Uma placa (`set_sign`) troca a esquina seguinte.
 
-    Fluxo: `start(pose)`, depois `update(pose)` a cada ciclo. Ao chegar a uma esquina o passo vem com
-    `CORNER_REACHED` e comando de parada; o `update` seguinte já guia para a próxima. A última esquina,
-    sem `loop`, termina em `FINISHED`.
+    Fluxo: `start(pose)`, depois `update(pose)` a cada ciclo. Ao chegar a uma esquina com a placa já aplicada
+    (`set_sign`), o passo segue em `DRIVING` rumo à próxima, sem parar. Sem placa, o passo vem com
+    `CORNER_REACHED` e comando de parada, e se repete até `set_sign`. A última esquina planejada, sem `loop`,
+    termina em `FINISHED`.
     """
 
     def __init__(self, config: NavigationConfig, vehicle: VehicleConfig):
@@ -71,16 +76,26 @@ class CircuitNavigator:
         self._state = NavState.IDLE
         self._route = list(config.waypoints)
         self._index = 0
+        self._sign_applied = False
         self._segment_start_m = (config.start_finish.x_m, config.start_finish.y_m)
 
     @property
     def state(self) -> NavState:
         return self._state
 
+    @property
+    def target(self) -> Corner:
+        return self._route[self._index]
+
+    @property
+    def config(self) -> NavigationConfig:
+        return self._config
+
     def start(self, pose: Pose) -> None:
         """Começa a rota pela primeira esquina, ancorando o primeiro segmento em `pose`."""
         self._route = list(self._config.waypoints)
         self._index = 0
+        self._sign_applied = False
         self._segment_start_m = (pose.x_m, pose.y_m)
         self._state = NavState.DRIVING
         LOGGER.info("Rota iniciada rumo a %s", self._route[0].name)
@@ -93,43 +108,67 @@ class CircuitNavigator:
 
         A saída sai da direção de chegada à esquina-alvo. Placas `NO_*` tentam as manobras na ordem de
         `prohibition_priority`, sem a proibida. Levanta `RuntimeError` fora de `DRIVING` e
-        `CORNER_REACHED`, e `NoValidExitError` se a placa não deixar saída no grid.
+        `CORNER_REACHED`, `RuntimeError` se a esquina-alvo já recebeu uma placa, e `NoValidExitError` se a
+        placa não deixar saída no grid.
         """
         if self._state not in (NavState.DRIVING, NavState.CORNER_REACHED):
             raise RuntimeError(f"set_sign exige DRIVING ou CORNER_REACHED, estado atual: {self._state.name}")
         corner = self._route[self._index]
+        if self._sign_applied:
+            raise RuntimeError(f"placa já aplicada a {corner.name}")
         arrival = _cardinal_direction(corner.x_m - self._segment_start_m[0], corner.y_m - self._segment_start_m[1])
         exit_corner = self._resolve_exit(corner, arrival, route)
         if self._index + 1 < len(self._route):
             self._route[self._index + 1] = exit_corner
         else:
             self._route.append(exit_corner)
+        self._sign_applied = True
         LOGGER.info("Placa %s em %s: próxima esquina %s (%.2f, %.2f)", route.value, corner.name,
                     exit_corner.name, exit_corner.x_m, exit_corner.y_m)
         return exit_corner
 
     def update(self, pose: Pose) -> NavigationStep:
-        """Um ciclo de navegação com a pose atual. Comando de parada em `IDLE`, `CORNER_REACHED` e `FINISHED`."""
+        """Um ciclo de navegação com a pose atual.
+
+        Comando de parada em `IDLE`, `FINISHED` e em `CORNER_REACHED` (esquina sem placa, repetido até
+        `set_sign`). Com a placa aplicada, chegar à esquina ou sair de `CORNER_REACHED` avança para a
+        esquina seguinte no mesmo ciclo e informa a esquina deixada em `passed_corner`.
+        """
+        passed: Corner | None = None
         if self._state is NavState.CORNER_REACHED:
-            self._advance()
+            if not self._sign_applied:
+                return self._stopped_step(pose)
+            passed = self._advance()
+        if self._state in (NavState.IDLE, NavState.FINISHED):
+            return self._stopped_step(pose)
         target = self._route[self._index]
         distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
-        if self._state in (NavState.IDLE, NavState.FINISHED):
-            return NavigationStep(self._state, STOP_COMMAND, target, distance_m)
-        is_final = self._index == len(self._route) - 1 and not self._config.loop
+        is_final = (not self._config.loop and self._index == len(self._route) - 1
+                    and target == self._config.waypoints[-1])
         tolerance_m = self._config.goal_tolerance_m if is_final else self._config.corner_turn_radius_m
         if distance_m <= tolerance_m:
-            self._state = NavState.FINISHED if is_final else NavState.CORNER_REACHED
-            LOGGER.info("Esquina %s alcançada (%s)", target.name, self._state.name)
-            return NavigationStep(self._state, STOP_COMMAND, target, distance_m)
+            if is_final or not self._sign_applied:
+                self._state = NavState.FINISHED if is_final else NavState.CORNER_REACHED
+                LOGGER.info("Esquina %s alcançada (%s)", target.name, self._state.name)
+                return NavigationStep(self._state, STOP_COMMAND, target, distance_m, passed)
+            passed = self._advance()
+            target = self._route[self._index]
+            distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
         self._state = NavState.DRIVING
-        return NavigationStep(self._state, self._guide(pose, target, distance_m), target, distance_m)
+        return NavigationStep(self._state, self._guide(pose, target, distance_m), target, distance_m, passed)
 
-    def _advance(self) -> None:
+    def _stopped_step(self, pose: Pose) -> NavigationStep:
+        target = self._route[self._index]
+        return NavigationStep(self._state, STOP_COMMAND, target, math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m))
+
+    def _advance(self) -> Corner:
         reached = self._route[self._index]
         self._segment_start_m = (reached.x_m, reached.y_m)
         self._index = (self._index + 1) % len(self._route)
+        self._sign_applied = False
         self._state = NavState.DRIVING
+        LOGGER.info("Esquina %s deixada para trás", reached.name)
+        return reached
 
     def _guide(self, pose: Pose, target: Corner, distance_m: float) -> DriveCommand:
         config = self._config
