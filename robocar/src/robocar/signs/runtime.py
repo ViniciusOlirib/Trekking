@@ -6,9 +6,11 @@
 import hashlib
 import json
 from pathlib import Path
+
 import numpy as np
-from .detector import Detection, LABEL_TO_ROUTE
+
 from ..image_input import require_bgr
+from .detector import LABEL_TO_ROUTE, Detection
 
 
 def sha256(path):
@@ -78,6 +80,7 @@ class TrainedSignRuntime:
         try:
             import torch
             from ultralytics import YOLO
+
             from .network import SignClassifier
         except ImportError as exc:
             raise RuntimeError("Dependências de IA ausentes; consulte requirements-vision.txt") from exc

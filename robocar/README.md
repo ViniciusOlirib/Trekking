@@ -16,16 +16,19 @@ O firmware vive em `firmware/trekking-firmware-ESP32/`, com histórico próprio 
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cpu
-.venv/bin/pip install -r requirements.txt pytest
+.venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 ```
 
 Em um computador com GPU, instale `torch` e `torchvision` da variante CUDA correspondente no lugar da variante CPU.
 
-## Testes
+## Testes e lint
 
 ```bash
 .venv/bin/python -m pytest -q
+.venv/bin/python -m ruff check src tests
 ```
+
+O carro só liga depois de preencher os campos `todo` de `config/vehicle.json`: o carregador recusa o arquivo enquanto houver valor nulo.
 
 ## Simulação
 
@@ -41,7 +44,15 @@ bash -c 'source /opt/ros/jazzy/setup.bash && colcon --log-base .colcon/log build
 PYTHONPATH=src .venv/bin/python -m robocar.signs.cli --source imagem.png --device cpu --full-frame
 ```
 
-Imprime uma linha JSON por quadro com a placa lida, o score e o motivo (`no_detection` quando não há placa).
+Imprime uma linha JSON por quadro com a rota lida (`route`), o score e o motivo (`no_detection` quando não há placa).
+
+## Exemplo: diagnosticar o semáforo com a webcam
+
+```bash
+PYTHONPATH=src .venv/bin/python -m robocar.traffic_light_cli --camera-index 0
+```
+
+Mostra as lâmpadas candidatas e a fase da sequência. `R` reinicia e `Q` sai. Os limiares ficam em `config/traffic_light.json`.
 
 ## Licença
 

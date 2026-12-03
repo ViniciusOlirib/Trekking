@@ -1,5 +1,6 @@
-numpy
-opencv-python
+numpy==2.5.5
+opencv-python==5.1.0.95
+smbus2==0.6.1
 torch==2.7.1
 torchvision==0.22.1
 ultralytics==8.4.215

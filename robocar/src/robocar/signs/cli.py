@@ -1,12 +1,18 @@
 """Inspeção de placas em imagem/vídeo/câmera, sem ROS e sem comandos de movimento."""
 import argparse
+import dataclasses
 import json
 import os
 import sys
-from pathlib import Path
 import time
+from pathlib import Path
+
 import cv2
+
+from ..settings import load_vision
 from .factory import build_sign_detector
+
+FULL_FRAME_ROI = (0.0, 0.0, 1.0, 1.0)
 
 
 def project_root(explicit=None):
@@ -61,15 +67,13 @@ def main(argv=None):
     if args.max_frames < 0:
         parser.error("--max-frames deve ser maior ou igual a zero")
     root = project_root(args.project_dir)
-    config_path = root / "config/vision.json"
-    if not config_path.exists():
-        raise FileNotFoundError(f"Configuração de visão não encontrada: {config_path}")
-    settings = json.loads(config_path.read_text(encoding="utf-8"))
+    config = load_vision(root / "config/vision.json")
     if args.device:
-        settings["sign_detector"]["device"] = args.device
+        config = dataclasses.replace(config, sign_detector=dataclasses.replace(config.sign_detector,
+                                                                                device=args.device))
     if args.full_frame:
-        settings["sign_roi"] = [0, 0, 1, 1]
-    detector = build_sign_detector(settings, root)
+        config = dataclasses.replace(config, sign_roi=FULL_FRAME_ROI)
+    detector = build_sign_detector(config, root)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
     output = args.output.open("w", encoding="utf-8") if args.output else None

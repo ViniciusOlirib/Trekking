@@ -1,448 +1,570 @@
-# TASKS.md: Cycle 1, Consolidação na pasta única `robocar/` (núcleo + sim Gazebo) + quarentena
+# TASKS.md: Cycle 2, Contrato I2C, backends, odometria e interfaces padronizadas
 
 | | |
 |---|---|
 | Status | CLOSED |
-| Milestone | M1: projeto ativo consolidado em `robocar/` (PROJECT.md, rascunho em aprovação) |
+| Milestone | M2: contrato e backends (PROJECT.md seção 7) |
 | Planned | 2026-12-03 |
-| Revision | 4 |
+| Revision | 3 |
 | Coder | Claude Code subagent, Claude Sonnet 5.5, thinking medium |
 | Aide | Claude Code subagent, Claude Haiku 5.5, thinking low |
 
 ## 1. Brief
 
-- **What:** juntar em `robocar/` tudo que é do plano ativo (firmware `trekking-firmware-ESP32`, placas + pesos, semáforo, navegador de esquinas, **arena Mini-Cidade e modelo Ackermann do carro no Gazebo**), mover o resto para `_para_revisar_excluir/` com `INVENTARIO.md`, sem apagar nada.
-- **Why now:** hoje há três árvores, dois repositórios git aninhados, quatro protocolos legados e cópias divergentes. Os ciclos 2–5 precisam de uma base única e verificável offline.
-- **Result:** `robocar/` importa, o pytest offline passa, os hashes dos pesos conferem, os pacotes `sim/` compilam com colcon e o mundo + URDF são processados pelo `gz`/`xacro`. `Trekking/` deixa de existir e a contagem de arquivos prova que nada foi perdido.
-- **Revisão 2:** incorpora as respostas Q1–Q10 do humano. D1 e D2 estão resolvidas. O Gazebo sai da quarentena e passa para `robocar/sim/`. `PROJECT.md` foi redigido, com o contrato I2C na seção 6.1.
-- **Decisions requested:** None. Aprovado pelo humano em 2026-12-03 com D3–D8 recomendadas e dois ajustes (revisão 3): `sim/` é **copiado** (o repo `Trekking_2026` fica íntegro) e o torch é instalado **CPU-only**.
+- **What:**
+  - codec binário do contrato `PROJECT.md` 6.1;
+  - interfaces `RobotBackend` e `CameraSource`;
+  - `Esp32I2cBackend` (I2C real) e `MockEsp32Backend`: o mesmo backend, mas falando com um ESP32 simulado byte a byte, com CRC, `seq`, flags, watchdog de 250 ms e ticks gerados pela cinemática Ackermann;
+  - `RealSenseCamera`;
+  - odometria por encoders;
+  - semáforo, placas e navegador com interfaces tipadas e parâmetros em config;
+  - malha do navegador fechada pela odometria.
+- **Why now:** é o maior risco do projeto (o contrato com o hardware) e o pré-requisito da FSM (C3).
+- **Result:**
+  - um teste offline em malha fechada leva o carro da largada até a esquina 1 e, com uma placa "esquerda", para a esquina seguinte;
+  - o carro faz isso só com os bytes reais do protocolo;
+  - o firmware continua intocado.
+- **Decisions requested:** None. Aprovado pelo humano em 2026-12-03 com D9–D11 recomendadas e 4 travas técnicas (T1–T4, seção 5.11).
 
 ## 2. Acceptance criteria
 
-- **A1.** `test ! -e Trekking`; `robocar/` e `_para_revisar_excluir/` existem na raiz.
-- **A2.** A contagem de arquivos e links (`find \( -type f -o -type l \)`) em `robocar/` + `_para_revisar_excluir/`, descontados os arquivos criados neste ciclo (listados no Report), é igual à contagem de `Trekking/` em S1 **+ N_cp**, onde N_cp é o número de arquivos criados por `cp` em 5.2 (3 arquivos + os arquivos de `sim/`), registrado no Report.
-- **A3.** `sha256sum robocar/models/signs/*.pt` confere com `manifest.json`. O firmware tem `git status` vazio e HEAD `4d5b183`. O repositório `Trekking_2026` em quarentena mantém exatamente a mesma saída de `git status --short` de S1 (55 linhas).
-- **A4.** `cd robocar && python3 -m pytest -q` passa sem câmera, sem serial e sem I2C.
-- **A5.** Com o ROS 2 Jazzy carregado: `colcon build` de `robocar/sim` termina com 2 pacotes ok; `xacro` gera o URDF; `gz sdf -k` valida `trekking.sdf` e o URDF gerado.
-- **A6.** Se D4 = sim: `TrainedSignRuntime` carrega os pesos do novo caminho em CPU e infere uma imagem sintética.
-- **A7.** `INVENTARIO.md` lista cada item em quarentena com caminho original e motivo. `robocar/config/vehicle.json` existe com `wheel_radius_m = 0.0325` e os placeholders `TODO` de Q1.
+- **A1.** `cd robocar && .venv/bin/python -m pytest -q` passa sem câmera, sem `/dev/i2c*` e sem `/dev/tty*`. Os 17 testes do C1 continuam (adaptados só nos nomes renomeados, ver 5.6) e os novos de 5.10 entram.
+- **A2.** `cd robocar && .venv/bin/python -m ruff check src tests`: zero problemas.
+- **A3.** Codec: comando com exatamente 11 B e status com exatamente 13 B, little-endian. O CRC-8/SMBUS dá `0xF4` para `b"123456789"`. Pacotes com CRC errado, registrador errado, tamanho errado ou float não finito são rejeitados com exceção específica.
+- **A4.** Mock: o watchdog não dispara com 0,24 s sem comando e dispara com 0,26 s (zera atuadores, `flags.bit1`, modo `STOP_ESTOP`). CRC inválido acende `bit3` e o comando é ignorado. Os ticks seguem `v/(2π·r)·ticks_per_rev` em linha reta, com wrap-around `int32`.
+- **A5.** `Esp32I2cBackend` sobre barramento falso:
+  - envia os bytes exatos esperados;
+  - `stop()` envia modo 0;
+  - o modo de bancada 1 converte `(v, δ)` em rad/s das rodas traseiras;
+  - 3 CRCs ruins seguidos, ou `seq` parado por mais de `link_timeout_s`, levantam `LinkLostError`;
+  - comando acima dos limites do veículo levanta `ValueError`.
+- **A6.** Odometria: em linha reta, `Δx = r·Δθ`; em arco, a taxa de yaw é `v·tan δ / L`, com tolerância numérica declarada no teste. Atravessar `2³¹` ticks não gera salto.
+- **A7.** Teste de malha fechada (A-Brief) passa a 50 Hz com relógio simulado.
+- **A8.** Configs: `bridge.json`, `camera.json`, `traffic_light.json`, `navigation.json` e `vision.json` carregam. O `vehicle.json` real levanta `ConfigError` citando `max_speed_m_s`, `max_wheel_rad_s` e `encoder_ticks_per_rev`, enquanto o humano não os preenche.
+- **A9.** `git -C firmware/trekking-firmware-ESP32 status --short` vazio em `4d5b183`. Hashes dos pesos iguais ao manifesto.
 
 ## 3. Context
 
-- **Advances:** M1.
-- **Invariants at stake:** I1 (comunicação única), I2 (zero exclusão), I3 (pesos e firmware intactos), I4 (testes não movem motores). Protegidos por: só `mv -n`/`cp -n`, nunca `rm`; checagem de hash; contagem de arquivos; nenhum acesso a `/dev/tty*` ou `/dev/i2c*`; nenhum `ros2 launch` ou `gz sim` executado.
-- **LATER items addressed:** None.
-- **Memory to read:** None.
-- **Skills to read:** `skills/writing.md`, `skills/diagrams.md` (para `robocar/README.md` e `INVENTARIO.md`).
-- **Existing code to follow:** `Trekking/Detector_de_Placas_RoboCar_Master_0.2.1/robocar_master/signs/`.
-
-**3.1 Raio-X do repositório**
-
-Stack real:
-- **Núcleo:** Python 3.12, OpenCV 4.6, NumPy, sem ROS.
-- **Placas:** PyTorch + Ultralytics, ainda não instalados nesta máquina.
-- **Simulação:** ROS 2 Jazzy + Gazebo Harmonic 8, instalados em `/opt/ros/jazzy`.
-- **Firmware:** ESP-IDF via PlatformIO, toolchain não instalada.
-- **Embarcado:** Raspberry Pi 5 + RealSense D435i.
-
-Prefixos: `T26/` = `Trekking/trekking_sim_ws/src/Trekking_2026/`, `NE/` = `T26/NoteEmbarcado/trekking_ws/`, `DP/` = `Trekking/Detector_de_Placas_RoboCar_Master_0.2.1/`.
-
-| Origem | O que é | Estado |
-|---|---|---|
-| `Trekking/trekking-firmware-ESP32/` (git, limpo, `4d5b183`) | ESP-IDF: `HBridge`, `Encoder` PCNT, `Motor`, testes; protótipo I2C só em header | Comunicação não implementada; GPIOs `0`, `max_rad_s = 0`; sem servo |
-| `DP/` | YOLO + classificador, 6 classes, manifesto SHA-256, CLI | Funcional; precisão em pista não medida |
-| `Trekking/detector_semaforo.py` | FSM de largada vermelho(5) → amarelo(1) → verde(3) | Funcional; constantes hardcoded; tudo num arquivo |
-| `T26/circuit_navigator.py` | Esquinas da Mini-Cidade, Stanley, placa → próxima esquina no grid | Funcional; pose em malha aberta; saída throttle/steering sem unidade |
-| `NE/src/trekking_gazebo/` | Mundo `trekking.sdf` = **arena Mini-Cidade 13×9 m** (asfalto, 4 quarteirões, rotatória) + launch com ponte `/cmd_vel`, `/odom`, IMU | **Ativo.** O mundo ainda não tem semáforo nem placas |
-| `NE/src/robot_description/` | URDF Ackermann "Margarete": entre-eixos 0,148245 m, bitolas 0,168/0,1245 m, raio 0,033 m, esterço 0,5236 rad, IMU da RealSense, plugin `AckermannSteering`, `Chassi.stl` 48,7 MB | **Ativo.** Sem sensor de câmera RGB/profundidade |
-| `NE/src/robot_gazebo/` | Mundo vazio, nós de visão de cones, `uart_comm.py`, `best.pt` de cones, launch que exige `config/sensors.xacro` (não existe) | Legado/quebrado |
-| `NE/src/{robot_navigation,robot_interfaces,robot_control}/` | Navegador ROS duplicado, mensagens `UARTData`, pacote vazio com `COLCON_IGNORE` | Legado |
-| `T26/{main,control,transport_serial,...}.py`, `T26/esp32`, `T26/Esp32`, `T26/Jetson`, `T26/margarete` | Cones + serial T1, firmwares UART antigos, ROS 1, cópias divergentes | Legado/duplicata |
-
-**3.2 Contrato do firmware vs. contrato definido pelo humano**
-
-O contrato completo está em `PROJECT.md` 6.1. Diferenças em relação ao código atual de `i2c_general.hpp`:
-
-| Campo | Header atual | Contrato definido | Tratamento |
-|---|---|---|---|
-| Tamanhos, endereço, registradores, CRC-8 poly `0x07` | 11 B / 13 B, `0x42`, `0x10`/`0x01` | iguais | ✓ |
-| `flags` | `uint16_t` | bitmask de 8 bits | manter `u16` para preservar os 13 B; bits 0–4 definidos, 5–15 reservados = 0 |
-| `enc_left`/`enc_right` | `float` | `int32` ticks acumulados | **D7** |
-| Esterço | o comando não tem campo de direção; firmware sem servo | Ackermann | **D8** |
-| Watchdog 250 ms, 50 Hz, modos, flags | não existem no firmware | definidos | implementados no alto nível e no mock; firmware em L-004 |
+- **Advances:** M2 inteiro.
+- **Invariants at stake:**
+  - **I1:** só `bridge/esp32_i2c.py` importa `smbus2`, e nada abre serial. Verificado em `test_layout.py`.
+  - **I3:** firmware e pesos intocados.
+  - **I4:** o `Esp32I2cBackend` com barramento real só é construído por `SmbusI2cBus`, que nenhum teste instancia; os testes usam barramento falso ou o mock.
+  - **I5:** tudo em config, nenhum literal físico no código.
+- **LATER items addressed:** L-001 (inteiro), L-007.
+- **Memory to read:** `memory/contracts/firmware-vs-contrato-i2c.md`, `memory/build/torch-cpu-e-testes.md`.
+- **Skills to read:** `skills/writing.md` (atualização do `robocar/README.md`).
+- **Existing code to follow:**
+  - `robocar/src/robocar/signs/detector.py`: dataclasses congeladas e validação na fronteira;
+  - `robocar/tests/test_traffic_light.py`: quadros sintéticos;
+  - `PROJECT.md` 6.1: fonte da verdade do contrato.
 
 ## 4. Scope
 
-**Create or modify:**
+**Create:**
 
-- `robocar/**`: árvore de 5.1, com origens conforme 5.2.
-- `robocar/pyproject.toml`: metadados mínimos + `[tool.pytest.ini_options] pythonpath = ["src"]`, `testpaths = ["tests"]`.
-- `robocar/requirements.txt`: `numpy`, `opencv-python`, `torch==2.7.1`, `ultralytics==8.4.215` (versões do `requirements-vision.txt`).
-- `robocar/config/vision.json`, `navigation.json`, `vehicle.json` (5.5).
-- `robocar/src/robocar/signs/cli.py`: só `project_root()` e leitura de config (5.5).
-- `robocar/tests/`: `test_layout.py`, `test_sign_manifest.py`, `test_traffic_light.py`, `test_sim_assets.py`, `test_signs_runtime.py` (este só se D4 = sim).
-- `robocar/README.md`.
-- `_para_revisar_excluir/Trekking/**` + `_para_revisar_excluir/INVENTARIO.md`.
-- `.gitignore` na raiz (D5).
+- `src/robocar/settings.py`: carga e validação tipada de todos os `config/*.json`.
+- `src/robocar/kinematics.py`: Ackermann `(v, δ)` ↔ rad/s das rodas traseiras.
+- `src/robocar/odometry.py`: ticks → `Pose`.
+- `src/robocar/bridge/__init__.py`, `protocol.py` (codec), `backend.py` (interfaces e tipos), `esp32_i2c.py` (backend e `SmbusI2cBus`), `mock_esp32.py` (dispositivo simulado e `MockEsp32Backend`).
+- `src/robocar/camera/__init__.py`, `source.py` (`Frame`, `CameraSource`, `FrameSequenceCamera`, `median_depth_m`), `realsense.py`.
+- `src/robocar/traffic_light_cli.py`: interface de webcam extraída do `traffic_light.py`.
+- `config/bridge.json`, `config/camera.json`, `config/traffic_light.json`.
+- `requirements-dev.txt`: `pytest==9.2.0`, `ruff==0.17.6`.
+- Testes: `tests/test_protocol.py`, `test_settings.py`, `test_kinematics.py`, `test_odometry.py`, `test_esp32_backend.py`, `test_mock_esp32.py`, `test_camera.py`, `test_navigation.py`, `test_closed_loop.py`.
+
+**Modify:**
+
+- `src/robocar/traffic_light.py`: núcleo tipado, config, relógio injetado e logging (5.6).
+- `src/robocar/signs/detector.py`, `factory.py`, `cli.py`, `__init__.py`: `Route` e config tipada (5.7).
+- `src/robocar/navigation.py`: pose externa, saída `DriveCommand`, placas por `Route` com prioridade em config (5.8).
+- `config/navigation.json`: velocidades em m/s e prioridade (5.8, D10).
+- `requirements.txt`: `numpy==2.5.5`, `opencv-python==5.1.0.95`, `smbus2==0.6.1` (L-007, D9).
+- `pyproject.toml`: `[tool.ruff]` com `line-length = 110` e `target-version = "py312"`, regras padrão.
+- `tests/test_traffic_light.py`, `tests/test_layout.py`: novos nomes e novas regras de import.
+- `robocar/README.md`: instalação com `requirements-dev.txt`, lint e a mudança no CLI do semáforo.
 
 **Excluded:**
-- Codec I2C, backends e odometria: L-001 (C2).
-- FSM: L-002 (C3).
-- Integração offline e entrypoint: L-003 (C4).
-- `GazeboBackend`, câmera no URDF e semáforo e placas na arena: L-005 (C5).
-- Alinhar o raio da roda do URDF (0,033) ao `vehicle.json` (0,0325): L-006.
-- Qualquer edição do firmware: L-004.
-- Qualquer edição de lógica nos arquivos movidos.
+
+- Mission Manager e FSM, janela de leitura da placa, fim de percurso: L-002 (C3).
+- Laço de 50 Hz em tempo real, threads, `__main__`: C3/C4.
+- `GazeboBackend`: L-005.
+- Firmware: L-004.
+- Validar `RealSenseCamera` com hardware: checklist de pista (L-003).
 
 ## 5. Design
 
-**5.1 Árvore da pasta única**
+**5.1 Mapa de módulos e dependências**
 
-```text
-robocar/
-├── README.md
-├── pyproject.toml
-├── requirements.txt
-├── firmware/
-│   └── trekking-firmware-ESP32/        ← intacto, com .git
-├── config/
-│   ├── vision.json                     ← robot.json["vision"]
-│   ├── navigation.json                 ← chaves do CircuitNavigator em config_webcam.json
-│   └── vehicle.json                    ← novo: geometria Ackermann (Q1)
-├── models/
-│   └── signs/{manifest.json, robocar_6_placas.pt, robocar_classificador_6_placas.pt}
-├── sim/                                ← pacotes ROS 2 (colcon), sem lógica de decisão
-│   ├── trekking_gazebo/{CMakeLists.txt, package.xml, launch/spawn_robot.launch.py, worlds/trekking.sdf}
-│   └── robot_description/{CMakeLists.txt, package.xml, urdf/robot.urdf.xacro, meshes/Chassi.stl}
-├── src/
-│   └── robocar/
-│       ├── __init__.py
-│       ├── image_input.py
-│       ├── signs/{__init__,detector,factory,network,runtime,cli}.py + LICENSE
-│       ├── traffic_light.py            ← detector_semaforo.py
-│       └── navigation.py               ← circuit_navigator.py
-└── tests/
+```mermaid
+flowchart LR
+  settings["settings.py<br/>configs tipadas"]
+  kin["kinematics.py"]
+  odo["odometry.py"]
+  proto["bridge/protocol.py<br/>codec 11 B / 13 B"]
+  be["bridge/backend.py<br/>RobotBackend, DriveCommand, RobotStatus"]
+  esp["bridge/esp32_i2c.py<br/>Esp32I2cBackend, SmbusI2cBus"]
+  mock["bridge/mock_esp32.py<br/>MockEsp32Device, MockEsp32Backend"]
+  cam["camera/source.py<br/>CameraSource, Frame"]
+  rs["camera/realsense.py"]
+  tl["traffic_light.py"]
+  sg["signs/"]
+  nav["navigation.py"]
+  esp --> proto & be & kin & settings
+  mock --> proto & kin & esp
+  odo --> kin & settings
+  nav --> be & sg & settings
+  rs --> cam
+  tl --> settings
 ```
 
-Ciclos seguintes adicionam (só quando houver conteúdo):
-- C2: `src/robocar/{bridge/, odometry.py, camera/}` e `config/bridge.json`.
-- C3: `src/robocar/mission.py` e `config/mission.json`.
-- C4: `src/robocar/__main__.py`.
-- C5: `src/robocar/bridge/gazebo.py`.
+Regras checáveis no diff:
+- `traffic_light`, `signs`, `navigation`, `odometry` e `kinematics` não importam `bridge.esp32_i2c`, `bridge.mock_esp32`, `camera.realsense`, `smbus2` nem `pyrealsense2`.
+- `navigation` importa de `bridge.backend` só os tipos (`DriveCommand`).
 
-**5.2 Origem → destino (projeto ativo)**
+**5.2 `settings.py`**
 
-| Origem | Destino | Operação |
+- Cada arquivo vira um `@dataclass(frozen=True)`: `VehicleConfig`, `BridgeConfig`, `CameraConfig`, `TrafficLightConfig`, `NavigationConfig`, `VisionConfig`.
+- A carga é feita por `load_<nome>(path: Path) -> <Nome>Config`. `CONFIG_DIR = Path(__file__).resolve().parents[2] / "config"`.
+- Erros: `ConfigError(ValueError)` para chave ausente, chave desconhecida, tipo errado, valor fora de faixa ou placeholder `null`. A mensagem cita o arquivo, a chave e, se houver, o texto `todo`.
+- `vehicle.json` mantém o formato `{"value", "todo"}`. `VehicleConfig` exige todos os campos não nulos: `wheel_radius_m`, `wheelbase_m`, `track_width_rear_m`, `track_width_front_m`, `max_steer_rad`, `max_speed_m_s`, `max_wheel_rad_s`, `encoder_ticks_per_rev: int`.
+- Os testes usam um `VehicleConfig` de fixture (`tests/conftest.py`) com os valores do URDF, `max_speed_m_s=1.0`, `max_wheel_rad_s=40.0` e `encoder_ticks_per_rev=1000`. Esses valores são de teste e não entram em `config/`.
+
+| Arquivo | Chaves (valor proposto) | Origem |
 |---|---|---|
-| `Trekking/trekking-firmware-ESP32/` | `robocar/firmware/trekking-firmware-ESP32/` | `mv` |
-| `DP/models/{manifest.json,*.pt}` | `robocar/models/signs/` | `mv` |
-| `DP/robocar_master/{__init__,image_input}.py` | `robocar/src/robocar/` | `mv` |
-| `DP/robocar_master/signs/*.py` | `robocar/src/robocar/signs/` | `mv` |
-| `DP/LICENSE` (Apache-2.0, código de terceiro) | `robocar/src/robocar/signs/LICENSE` | `mv` |
-| `DP/requirements-vision.txt` | `robocar/requirements.txt` | `mv` + edição |
-| `DP/config/robot.json` | `robocar/config/vision.json` (só `vision`) | **`cp`** + edição; original em quarentena |
-| `Trekking/detector_semaforo.py` | `robocar/src/robocar/traffic_light.py` | `mv`, sem edição (`main()` já está sob `__main__`) |
-| `T26/circuit_navigator.py` | `robocar/src/robocar/navigation.py` | **`cp`** (original fica no git `Trekking_2026`) |
-| `T26/config_webcam.json` | `robocar/config/navigation.json` | **`cp`** + edição |
-| `NE/src/trekking_gazebo/{CMakeLists.txt,package.xml,launch/,worlds/trekking.sdf}` | `robocar/sim/trekking_gazebo/` | **`cp`** |
-| `NE/src/robot_description/{CMakeLists.txt,package.xml,urdf/,meshes/}` | `robocar/sim/robot_description/` | **`cp`** |
+| `bridge.json` | `i2c_bus_path` (`"/dev/i2c-1"`), `i2c_address` (`"0x42"`), `command_rate_hz` (50), `link_timeout_s` (0.25), `max_consecutive_crc_errors` (3), `drive_mode` (`"ACKERMANN_V_STEER"`), `esp32_watchdog_timeout_s` (0.25, usado pelo mock) | PROJECT 6.1, D8 |
+| `camera.json` | `width_px` (640), `height_px` (480), `fps` (30), `enable_depth` (true), `frame_timeout_s` (0.25), `depth_box_center_fraction` (0.5), `min_valid_depth_pixels` (20) (T4) | `vision.json` `image_size`, `robot.json` `camera_timeout` |
+| `traffic_light.json` | `require_full_sequence` (true); `confirm_frames` `{red: 5, yellow: 1, green: 3}`; `transition_timeout_s` (30.0); `hsv_ranges` (faixas atuais); `morph_kernel_px` (5); `min_area_px2` (150); `min_circularity` (0.65); `aspect_ratio` `[0.70, 1.40]`; `tracking_tolerance_factor` (0.75); `tracking_min_tolerance_px` (8); `tracking_diameter_ratio` `[0.6, 1.6]`; `below_min_dx_px` (15); `below_diameter_ratio` `[0.4, 2.5]`; `below_spacing_diameters` `[0.6, 6.0]`; e o restante dos literais de `candidato_abaixo` com o mesmo critério | `detector_semaforo.py`, valores idênticos |
+| `navigation.json` | ver 5.8 | |
 
-Revisão 3: os arquivos de `NE/src/` estão staged no índice do repo `Trekking_2026`. Por isso `sim/` é **copiado** com `cp -a -n`, e o repo inteiro vai íntegro para a quarentena, com o mesmo `git status` de S1. O custo é duplicar o `Chassi.stl` (48,7 MB), aceito pelo humano.
+**5.3 `bridge/protocol.py` (codec puro)**
 
-`.gitignore` raiz (D5), conforme decisão do planner na revisão 3: ignorar `_para_revisar_excluir/`, `robocar/.venv/`, `robocar/.colcon/`, `__pycache__/`, `.pytest_cache/` e também `robocar/firmware/trekking-firmware-ESP32/`. O firmware continua versionado no próprio repositório e remote (`artur-scachetti/trekking-firmware-ESP32`). Ignorá-lo no git raiz evita o aviso de *embedded repository* e um gitlink sem `.gitmodules`. O `robocar/README.md` diz onde o firmware é versionado.
+```python
+COMMAND_REGISTER = 0x10; STATUS_REGISTER = 0x01; COMMAND_SIZE_BYTES = 11; STATUS_SIZE_BYTES = 13
+class DriveMode(IntEnum): STOP_ESTOP = 0; VELOCITY_DIFF_RAD_S = 1; ACKERMANN_V_STEER = 2; OPEN_LOOP_PWM = 3
+class StatusFlags(IntFlag): MOTOR_ENABLED = 1; WATCHDOG_TRIPPED = 2; ESTOP_ACTIVE = 4; CRC_ERROR_LAST_RX = 8; ENCODER_FAULT = 16
+@dataclass(frozen=True) class CommandPacket: mode: DriveMode; a: float; b: float
+@dataclass(frozen=True) class StatusPacket: seq: int; flags: StatusFlags; enc_left_ticks: int; enc_right_ticks: int
+class ProtocolError(ValueError); class CrcMismatchError(ProtocolError)
+def crc8_smbus(data: bytes) -> int
+def encode_command(packet: CommandPacket) -> bytes        # struct "<BBff" + crc
+def decode_command(raw: bytes) -> CommandPacket           # usado pelo mock
+def encode_status(packet: StatusPacket) -> bytes          # usado pelo mock; struct "<BBHii" + crc
+def decode_status(raw: bytes) -> StatusPacket
+```
 
-**5.3 Quarentena (`_para_revisar_excluir/`)**
+- O CRC cobre todos os bytes anteriores a ele.
+- `decode_*` valida tamanho, registrador e CRC. `encode_command` rejeita `a`/`b` não finitos.
+- `decode_status` mascara bits reservados ≠ 0 com `ProtocolError`.
 
-Depois de 5.2, executar `mv -n Trekking _para_revisar_excluir/Trekking`. Isso preserva a estrutura relativa. Nada é apagado.
+**5.4 `bridge/backend.py`, `esp32_i2c.py`, `mock_esp32.py`**
 
-| Item (caminho original) | Motivo |
-|---|---|
-| `DP/LEIA-ME.md` | Instruções do ZIP original; substituído por `robocar/README.md` |
-| `DP/robocar_master/vision.py` | Segundo detector de semáforo (frame único, `light_roi: null` → sempre `unknown`), faixa sem calibração, backend de template sem templates |
-| `DP/config/robot.json` (original) | Seção `control` é de controlador Ackermann + LiDAR inexistente; `vision` copiada |
-| `Trekking/generate_heightmap.py` | Gera `wavy_terrain.png`, textura não referenciada por `trekking.sdf`; caminho absoluto de outra máquina |
-| `Trekking/install_ros.sh` | Instalador do ROS (o ROS já está instalado); o README de `robocar/` documenta o pré-requisito |
-| `Trekking/trekking_sim_ws/{build,install,log}/` | Saída colcon antiga (21,7 MB) |
-| `Trekking/trekking_sim_ws/src/{robot_description,robot_gazebo,robot_interfaces,robot_navigation,trekking_gazebo}` | Symlinks quebrados para `~/Downloads/...` |
-| `Trekking/trekking_sim_ws/{main,main.c,pwm.c,pwm.h,inicialização}` | Teste ESP-IDF solto, arquivo vazio, `pwm.h` = cópia de `main.c`, notas do `uart_comm.py` |
-| `T26/.git`, `.gitignore`, `.vscode/`, `__pycache__/`, `build/`, `install/`, `log/` | Metadados e saídas do repo `Grupo-SEMEAR-USP/Trekking_2026`, preservados |
-| `T26/transport_serial.py`, `manual_usb.py` | **Comunicação legada** T1 ASCII + CRC16 via serial |
-| `T26/{main,control,camera_webcam,camera_realsense,webcam_distance,testar_webcam}.py`, `webcam_calibration.json`, `config.json`, `requirements*.txt`, `instalar.ps1`, `README*.md`, `MANIFEST_SHA256.json` | Pipeline de cones acoplado ao T1; `models/best.pt` inexistente. `camera_realsense.py` é referência para o `RealSenseCamera` do C2, a reescrever, não a mover |
-| `T26/circuit_navigator.py`, `config_webcam.json` (originais) | Ficam no repo de origem; cópias ativas em `robocar/` |
-| `T26/esp32/TrekkingUSB/`, `T26/Esp32/**` | **Comunicação legada** (T1 Arduino, UART binária) e firmwares e testes antigos (207 MB com `build/`, `.pio/`) |
-| `T26/Jetson/catkin_ws/` | ROS 1 + `uart_comm.py` legado |
-| `NE/src/robot_gazebo/` | Mundo vazio `world.sdf`, nós de cones/LiDAR, `uart_comm.py` legado, `best.pt` e OpenVINO de cones (preservados), launch quebrado (`sensors.xacro` ausente) |
-| `NE/src/robot_navigation/` | Navegador ROS duplicado (`waypoint_navigator.py`, `waypoints.yaml`, Nav2) |
-| `NE/src/robot_interfaces/` | Mensagens `UARTData`/`VelocityData` do protocolo legado |
-| `NE/src/robot_control/` | Pacote vazio com `COLCON_IGNORE` |
-| `NE/src/trekking_gazebo/`, `NE/src/robot_description/` (originais) | Ficam no repo de origem, íntegros; cópias ativas em `robocar/sim/`. A textura `wavy_terrain.png` não é copiada: o mundo não a referencia |
-| `NE/src/.vscode/`, `NE/{build,install,log}/` | Configuração de editor e saída colcon |
-| `T26/margarete/`, `T26/Doc/`, `T26/teste_camera/` | Cópias divergentes, fluxograma do pipeline de cones, testes de câmera e IMU |
+```python
+@dataclass(frozen=True) class DriveCommand: speed_m_s: float; steer_rad: float
+@dataclass(frozen=True) class RobotStatus: seq: int; flags: StatusFlags; enc_left_ticks: int; enc_right_ticks: int; stamp_s: float
+class LinkLostError(RuntimeError)
+class RobotBackend(Protocol):
+    def send(self, command: DriveCommand) -> None: ...
+    def stop(self) -> None: ...
+    def read_status(self) -> RobotStatus: ...
+    def close(self) -> None: ...
+class I2cBus(Protocol):
+    def write(self, address: int, data: bytes) -> None: ...
+    def write_read(self, address: int, data: bytes, read_size: int) -> bytes: ...
+    def close(self) -> None: ...
+```
 
-O `INVENTARIO.md` reproduz esta tabela com o caminho final de cada item, as contagens de S1 e S5 e a lista de todos os arquivos copiados.
+`Esp32I2cBackend(bus: I2cBus, bridge: BridgeConfig, vehicle: VehicleConfig, clock: Callable[[], float])`:
+- **`send`:** valida `|speed| ≤ max_speed_m_s` e `|steer| ≤ max_steer_rad`; fora disso, `ValueError`.
+  - Modo 2: `a = speed`, `b = steer`.
+  - Modo 1: `a, b = kinematics.rear_wheel_speeds_rad_s(...)`, validados contra `max_wheel_rad_s`.
+  - Em seguida, `bus.write(address, encode_command(...))`.
+- **`stop`:** envia modo 0 com zeros.
+- **`read_status`:** `write_read(address, bytes([0x01]), 13)` e depois `decode_status`.
+  - CRC errado conta; ao chegar a `max_consecutive_crc_errors`, levanta `LinkLostError`. Um status válido zera o contador.
+  - Se `seq` não mudou por mais de `link_timeout_s` (pelo `clock`), levanta `LinkLostError`.
+  - Retorna `RobotStatus` com `stamp_s = clock()`. Flags de watchdog e e-stop são repassadas; quem decide é a FSM (C3).
+- **`command_period_s`:** propriedade igual a `1 / command_rate_hz`. O backend não tem thread; o laço é do C3.
 
-**5.4 Arquivos movidos sem edição de lógica**
+`SmbusI2cBus(path: str)`:
+- importa `smbus2` dentro do `__init__`;
+- abre o barramento pelo número extraído de `path`;
+- `write` usa `i2c_rdwr(i2c_msg.write(...))`;
+- `write_read` usa `i2c_rdwr(write, read)` (repeated start).
 
-`traffic_light.py`, `navigation.py`, `signs/*.py` (exceto `cli.py`), `sim/**` e `firmware/**` não têm nenhuma linha alterada neste ciclo. Tirar constantes do código, trocar `print` por logging e mudar a saída para `(v, δ)` ficam para C2 e C3.
+`MockEsp32Device(bridge, vehicle, clock)` implementa `I2cBus` em bytes:
+- **Escrita em `0x10`:** decodifica. Com CRC ruim, liga `CRC_ERROR_LAST_RX` e ignora. Com CRC válido, guarda o comando e `last_valid_s`.
+- **`advance(dt_s)`:** se `clock() - last_valid_s > esp32_watchdog_timeout_s`, passa a `STOP_ESTOP` com zeros e `WATCHDOG_TRIPPED` (limpo no próximo comando válido).
+  - Senão, no modo 2, calcula as rodas por `kinematics` e soma `round(ω·dt·ticks_per_rev/2π)` com acumulador fracionário.
+  - O wrap-around é em `int32`. Incrementa `seq` mod 256. `MOTOR_ENABLED` quando o modo é 1 ou 2.
+- **`write_read(0x01)`:** devolve `encode_status(...)`.
+- **Injeção de falhas para teste:** `corrupt_next_status()` e `freeze_seq()`.
 
-**5.5 Configs e ajustes de caminho**
+`MockEsp32Backend(bridge, vehicle, clock) -> Esp32I2cBackend` cria um `MockEsp32Device` e devolve o backend real sobre ele, exposto em `.device`.
 
-- `config/vision.json`: é `robot.json["vision"]` com os mesmos valores, exceto `sign_detector.manifest`, que passa a ser `"models/signs/manifest.json"`.
-- `config/navigation.json`: só as chaves lidas por `CircuitNavigator` em `config_webcam.json`: `origin_x`, `origin_y`, `origin_yaw`, `goal_tolerance_m`, `corner_turn_radius_m`, `corner_slowdown_radius_m`, `dwell_time_s`, `loop`, `max_throttle`, `corner_throttle`, `waypoints`.
-- `config/vehicle.json`: JSON não aceita comentários, então cada placeholder vira `{"value": ..., "todo": "..."}`. O valor sugerido vem do URDF medido.
+**5.5 `kinematics.py`, `odometry.py`, `camera/`**
 
-  | Chave | Valor | TODO |
-  |---|---|---|
-  | `wheel_radius_m` | `0.0325` | definido pelo humano |
-  | `wheelbase_m` | `0.148245` | confirmar no carro real (fonte: URDF) |
-  | `track_width_rear_m` | `0.168` | confirmar (URDF) |
-  | `track_width_front_m` | `0.1245` | confirmar (URDF) |
-  | `max_steer_rad` | `0.5236` | confirmar (URDF `steer_limit`) |
-  | `max_speed_m_s` | `null` | preencher |
-  | `max_wheel_rad_s` | `null` | preencher |
-  | `encoder_ticks_per_rev` | `null` | preencher |
+- **`kinematics.py`:**
+  - `rear_wheel_speeds_rad_s(speed_m_s, steer_rad, vehicle) -> tuple[float, float]` = `v/r · (1 ∓ (track_rear/2)·tan δ / L)`;
+  - `body_motion_from_rear_wheels(left_rad, right_rad, vehicle) -> tuple[float, float]` = `(r(ωL+ωR)/2, r(ωR−ωL)/track_rear)`.
+- **`odometry.py`:**
+  - `Pose(x_m, y_m, yaw_rad)`;
+  - `WheelOdometry(vehicle, initial_pose)`, com `update(enc_left_ticks, enc_right_ticks) -> Pose`:
+    - a primeira chamada só registra;
+    - delta com wrap: `((new − old + 2³¹) mod 2³²) − 2³¹`;
+    - integração no ponto médio;
+  - `reset(pose)`.
+  - A interface aceita fusão futura com IMU por um novo método. Nada de IMU agora.
+- **`camera/source.py`:**
+  - `Frame(bgr: np.ndarray, depth_m: np.ndarray | None, stamp_s: float)`;
+  - `CameraSource(Protocol)`: `read() -> Frame` e `close()`;
+  - `CameraUnavailableError`, `CameraTimeoutError`;
+  - `FrameSequenceCamera(frames)` para testes;
+  - `median_depth_m(frame, box) -> float | None`: mediana dos pixels > 0 dentro da caixa; `None` sem profundidade.
+- **`camera/realsense.py`:** `RealSenseCamera(config: CameraConfig, clock)`.
+  - Importa `pyrealsense2` no `__init__`. Com `ImportError`, levanta `CameraUnavailableError` dizendo que o pacote não está instalado e que a máquina de desenvolvimento deve usar `FrameSequenceCamera`.
+  - Configura cor BGR8 e profundidade Z16 alinhada à cor, convertendo para metros com `depth_scale`.
+  - `wait_for_frames(timeout_ms)` estoura com `CameraTimeoutError`.
+  - "Fallback gracioso" aqui significa erro claro e acionável, não troca silenciosa de câmera (AGENT 1.3).
 
-  Este ciclo só valida a estrutura do `vehicle.json`. Quem o carrega e falha com erro claro quando há `null` é o C2.
-- `signs/cli.py::project_root()`:
-  - a raiz passa a ser `Path(__file__).resolve().parents[3]`, ou seja, `robocar/`;
-  - a config lida é `config/vision.json`, já sem a chave `["vision"]`;
-  - o fallback `ament_index_python` é removido;
-  - sem config, levanta `FileNotFoundError` com o caminho.
+**5.6 `traffic_light.py` (padronização sem mudar a lógica)**
 
-**5.6 Decisões pedidas ao humano**
+- **Núcleo:**
+  - `LampColor(Enum)` e `StartPhase(Enum)`: `WAITING_RED`, `WAITING_YELLOW`, `WAITING_GREEN`, `START_AUTHORIZED`;
+  - `Region` (frozen: `center_px`, `diameter_px`, `bbox_px`, `area_px2`);
+  - `detect_regions(hsv, color, config) -> list[Region]`;
+  - os helpers de rastreio e "abaixo", com os literais vindos de `config`;
+  - `StartLightFsm(config)`, com `reset(now_s)` e `update(detections, now_s) -> StartLightState(phase, start_authorized, selected_region)`;
+  - `TrafficLightDetector(config)`, com `update(bgr, now_s) -> StartLightState` (faz HSV, detecta as 3 cores e chama a FSM).
+- **Comportamento:**
+  - Com `require_full_sequence = true`, é idêntico ao atual: os mesmos contadores, a mesma geometria e o mesmo timeout, agora com relógio injetado em vez de `time.monotonic()`.
+  - Com `require_full_sequence = false`, `confirm_frames.green` quadros verdes consecutivos e estáveis em posição autorizam a partir de qualquer fase.
+- `print` vira `logging.getLogger(__name__)`, com transições em INFO e diagnósticos em DEBUG, sem o limitador de 1 s.
+- A UI de webcam (`main`, desenho e teclas R/Q) vai para `traffic_light_cli.py`, que usa a câmera via `cv2.VideoCapture` como hoje e lê `config/traffic_light.json`. Executa com `python -m robocar.traffic_light_cli`.
+
+**5.7 `signs/`**
+
+- `class Route(str, Enum)`: `RIGHT="right"`, `LEFT="left"`, `STRAIGHT="straight"`, `NO_RIGHT="no_right"`, `NO_LEFT="no_left"`, `NO_STRAIGHT="no_straight"`. Os valores de `LABEL_TO_ROUTE` passam a ser `Route`.
+- `SignObservation`: o campo `label: Optional[str]` vira `route: Optional[Route]`. Os outros campos ficam (`score`, `reason`, `detections`, `selected_box`). `diagnostics()` continua serializável em JSON.
+- `build_sign_detector(config: VisionConfig, project_dir: Path)`. O CLI carrega por `settings.load_vision`.
+- A lógica de seleção e a inferência não mudam.
+
+**5.8 `navigation.py`**
+
+`CircuitNavigator(config: NavigationConfig, vehicle: VehicleConfig)`:
+- `start(pose: Pose)`;
+- `stop()`;
+- `set_sign(route: Route) -> Corner` resolve já a próxima esquina a partir da esquina-alvo atual e da direção de chegada, com a mesma regra do grid de `_resolve_sign_next_corner`:
+  - placas `RIGHT`, `LEFT` e `STRAIGHT` escolhem a saída única;
+  - placas `NO_*` percorrem `prohibition_priority` (config, padrão `["straight", "right", "left"]`) pulando a direção proibida;
+  - sem saída válida no grid, levanta `NoValidExitError` (a FSM do C3 decide);
+- `update(pose: Pose) -> NavigationStep(state: NavState, command: DriveCommand, target: Corner, distance_to_target_m: float)`;
+- `NavState`: `IDLE`, `DRIVING`, `CORNER_REACHED`, `FINISHED`.
+
+Guiamento idêntico ao atual (Stanley sobre o segmento + `kp_yaw`), com saída física:
+- `steer_rad = max_steer_rad · clamp(kp_yaw · erro, −1, 1)`;
+- `speed = corner_speed_m_s` se `|erro| > corner_heading_error_rad` ou `dist < corner_slowdown_radius_m`, senão `cruise_speed_m_s`.
+
+Saem do navegador:
+- o dead-reckoning interno (`_integrate_motion`, `est_*`, `update_odometry`);
+- o ramo de cones (`visual_state`, `target_detected`);
+- o `dwell_time_s` (D11);
+- os `print`.
+
+Literais que viram config: `k_crosstrack` (1.2), `kp_yaw` (1.6), `cross_track_lookahead_m` (0.25), `min_segment_length_m` (0.25), `heading_mode_distance_m` (0.20), `corner_heading_error_rad` (0.436 = 25°), além de `street_x_m`, `street_y_m` e `start_finish` (`PROJECT.md` 6.3).
+
+`navigation.json`:
+- `max_throttle` e `corner_throttle` saem;
+- entram `cruise_speed_m_s: 0.45` e `corner_speed_m_s: 0.29` (D10);
+- entra `prohibition_priority`.
+
+**5.9 Decisões pedidas ao humano**
 
 | ID | Pergunta | Opções | Recomendação |
 |---|---|---|---|
-| D1 | Ponte vs. firmware | — | **Resolvida:** ponte segue o contrato 6.1, firmware intacto (L-004) |
-| D2 | Nome da pasta | — | **Resolvida:** `robocar/` |
-| D3 | Repositórios git aninhados | (a) mover intactos (firmware vira repositório embutido no git raiz) · (b) converter o firmware em submodule | **(a)** |
-| D4 | Instalar `torch` CPU + `ultralytics` em `robocar/.venv` (~1 GB) para validar a carga dos pesos | sim · não (só hash) | **sim** |
-| D5 | `.gitignore` raiz | ignorar `_para_revisar_excluir/`, `robocar/.venv/`, `robocar/.colcon/`, `__pycache__/` · versionar tudo | **ignorar** |
-| D6 | Instalar PlatformIO/ESP-IDF e compilar o firmware no C1 | sim · não | **não**: o firmware não é editado; a prova é `git status` + HEAD |
-| D7 | `enc_*`: o header diz `float`, o contrato diz `int32` ticks (mesmo tamanho, 4 B) | (a) `int32`, e o header passa a ser pendência do firmware em L-004 · (b) `float` com contagem de ticks · (c) `float` com rad acumulados | **(a)**: ticks são inteiros e `float32` perde precisão acima de 2²⁴ ticks |
-| D8 | O comando tem só dois floats e o firmware não tem servo. No modo `1 VELOCITY_DIFF_RAD_S` **não há como enviar o esterço**, então um carro Ackermann não consegue virar | (a) a ponte usa `2 ACKERMANN_V_STEER` como padrão e o modo 1 fica para bancada · (b) a ponte usa o modo 1 e o esterço fica pendente · (c) estender o pacote (mudaria os 11 B) | **(a)**, com o modo em `bridge.json`; exige implementar o modo 2 no firmware (L-004) |
+| D9 | Biblioteca I2C na RPi5 | (a) `smbus2==0.6.1` (Python puro, MIT, faz repeated start com `i2c_rdwr`) · (b) `fcntl`/`ioctl` `I2C_RDWR` só com a biblioteca padrão, via `ctypes` | **(a)**: menos código de baixo nível a testar; o import fica isolado em `esp32_i2c.py` |
+| D10 | Velocidades do navegador em m/s (antes eram throttle sem unidade) | (a) `cruise = 0.45`, `corner = 0.29`, derivadas de `throttle × speed_scale_mps = 1.8` do código antigo · (b) você informa outros valores | **(a)**; ambas ficam abaixo de `max_speed_m_s` quando ele for preenchido, e isso é validado na carga |
+| D11 | Retirar do navegador o ramo de cones (`visual_state`) e o `dwell_time_s` (0 na config) | sim · manter | **sim**: o pipeline de cones está na quarentena e o `dwell` nunca é usado |
 
-**5.7 Respostas de domínio incorporadas (Q1–Q10, 2026-12-03)**
+Decisões do planner (registradas, sem pedir aprovação):
+- API pública em inglês (o código de placas já é);
+- relógio injetado em todo o núcleo;
+- sem threads neste ciclo;
+- `MockEsp32Backend` reaproveita o backend real sobre um dispositivo simulado, para exercitar os bytes reais;
+- `ruff` com as regras padrão.
 
-Registradas em `PROJECT.md` (seções 2, 4, 6) e no roadmap em `LATER.md`:
-- **Q1:** Ackermann, raio 0,0325 m, placeholders em `vehicle.json`.
-- **Q2/Q3:** contrato 6.1.
-- **Q4:** sequência completa, contadores e `require_full_sequence` em config (C2).
-- **Q5:** fim ao voltar à largada após `min_corners_before_finish` esquinas (C3).
-- **Q6/Q7:** grafo da arena com prioridade `["straight","right","left"]` (C2/C3).
-- **Q8:** D435i compartilhada, janela de leitura de 2,5 a 0,8 m, detector escolhido conforme o estado (C3).
-- **Q9:** encoders, com a interface pronta para IMU (C2).
-- **Q10:** Gazebo ativo, com três backends.
+**5.10 Plano de testes (todos offline e determinísticos)**
+
+| Arquivo | O que prova |
+|---|---|
+| `test_protocol.py` | Valor de checagem do CRC (`0xF4`); 11 B e 13 B; layout comparado byte a byte com `struct.pack("<BBff")`/`("<BBHii")`; ida e volta; CRC, registrador e tamanho errados levantam erro; NaN/inf rejeitados; bits reservados rejeitados; `int32` nos extremos |
+| `test_settings.py` | Configs reais carregam; `vehicle.json` real levanta `ConfigError` com as 3 chaves TODO; chave extra, tipo errado e valor negativo são rejeitados |
+| `test_kinematics.py` | Ida e volta `(v, δ)` → rodas → `(v, ω)`; em reta as rodas são iguais; o sinal das rodas na curva à esquerda está correto |
+| `test_odometry.py` | Reta, arco (`ω = v·tan δ/L`), wrap de 2³¹, primeira leitura sem salto |
+| `test_mock_esp32.py` | Watchdog 0,24 s vs. 0,26 s; flags; CRC ruim ignorado com `bit3`; ticks esperados em 1 s a 0,5 m/s; `seq` mod 256; wrap |
+| `test_esp32_backend.py` | Bytes exatos no barramento falso; modo 1; `stop()`; 3 CRCs ruins → `LinkLostError` (2 não); `seq` congelado > 0,25 s → `LinkLostError`; limites → `ValueError` |
+| `test_camera.py` | `RealSenseCamera` sem `pyrealsense2` → `CameraUnavailableError` (import bloqueado via `monkeypatch` de `sys.modules`); `FrameSequenceCamera`; `median_depth_m` com e sem profundidade |
+| `test_traffic_light.py` | Os 4 testes do C1 com os nomes novos; os valores de `traffic_light.json` são iguais às constantes antigas; o timeout de 30 s reinicia (relógio injetado); com `require_full_sequence = false`, o verde sozinho autoriza |
+| `test_signs_runtime.py`, `test_sign_manifest.py` | Os mesmos do C1, agora com `route` |
+| `test_navigation.py` | Resolução de placa nas 6 rotas, em esquina interna e de borda; prioridade de proibição; `NoValidExitError`; `steer` saturado em `max_steer_rad`; desaceleração na esquina |
+| `test_closed_loop.py` | Laço de 50 Hz com relógio simulado: navegador → `MockEsp32Backend.send` → `device.advance(0.02)` → `read_status` → odometria → navegador. Da largada (3,5; 4,0; π), atinge `esquina_1` (−1,0; 4,0) em menos de 20 s simulados; com `set_sign(Route.LEFT)` na chegada, o próximo alvo é (−1,0; 1,1); a pose final fica a menos de `corner_turn_radius_m` do alvo; nenhum `LinkLostError` |
+| `test_layout.py` | Mantém a regra I1; `smbus2` só em `bridge/esp32_i2c.py`; `pyrealsense2` só em `camera/realsense.py`; nenhum módulo do núcleo importa backends concretos |
+
+**5.11 Travas técnicas do humano (revisão 2, obrigatórias)**
+
+- **T1. Bytes no fio.**
+  - Em `i2c_general.hpp`, o primeiro campo de `CommandPacket` e de `StatusPacket` é `uint8_t reg`. Portanto:
+    - em `<BBff`, o primeiro `B` é `reg = 0x10` e o segundo é `mode`;
+    - em `<BBHii`, o primeiro `B` é `reg = 0x01` e o segundo é `seq`.
+  - O CRC cobre os bytes 0..9 do comando e 0..11 do status, com o `reg` incluído, conforme `PROJECT.md` 6.1. O coder confirma isso lendo o header antes de S3 e registra a confirmação em 9.1.
+  - `SmbusI2cBus` usa **só** `i2c_rdwr` com mensagens cruas:
+    - comando: **uma** mensagem de escrita com os **11 bytes** de `encode_command`, sendo o primeiro `0x10`;
+    - status: uma escrita de `[0x01]` seguida de uma leitura de **13 bytes**, cujo primeiro byte deve ser `0x01`.
+  - É proibido usar `write_i2c_block_data`, `read_i2c_block_data` e outros métodos SMBus que acrescentam um byte de comando, porque isso duplicaria ou deslocaria o `reg`.
+  - O mesmo `encode_*`/`decode_*` é usado pelo backend e pelo `MockEsp32Device`, sem uma segunda implementação de CRC.
+  - Novo teste em `test_esp32_backend.py`: injeta um módulo `smbus2` falso em `sys.modules`, que grava as mensagens `i2c_msg`, e verifica:
+    - escrita com `len == 11` e `[0] == 0x10`;
+    - a sequência escrita `[0x01]` + leitura de 13;
+    - nenhuma chamada a métodos `*_block_data`.
+- **T2. Saturação antes da barreira.**
+  - O `CircuitNavigator` satura `speed_m_s` em `[0, min(cruise_speed_m_s, vehicle.max_speed_m_s)]` e `steer_rad` em `[−max_steer_rad, +max_steer_rad]` antes de criar o `DriveCommand`.
+  - O `ValueError` do backend continua como barreira final.
+  - Teste em `test_navigation.py`: pose com erro de rumo de 180° e cross-track grande gera um comando dentro dos limites, e `MockEsp32Backend.send` desse comando não levanta erro.
+- **T3. Convenção única REP-103.**
+  - `+x` é para frente, `+y` para a esquerda, `+steer_rad` vira à esquerda e `+yaw` é anti-horário. Na arena, x aponta para leste e y para norte (`PROJECT.md` 6.3).
+  - `kinematics` e `odometry` usam explicitamente `track_width_rear_m`, o eixo dos encoders:
+    - `ω_L = v/r·(1 − track_rear·tan δ/(2L))`;
+    - `ω_R = v/r·(1 + track_rear·tan δ/(2L))`;
+    - `yaw_rate = r·(ω_R − ω_L)/track_rear`.
+  - A convenção é documentada uma única vez, no docstring de `kinematics.py`. Os demais módulos a citam.
+  - Testes:
+    - com `δ > 0`, `ω_R > ω_L` e o yaw cresce;
+    - o mock, com `δ > 0`, gera mais ticks na roda direita;
+    - o navegador, com o alvo à esquerda do carro, produz `steer_rad > 0`.
+- **T4. `median_depth_m` robusto.**
+  - Assinatura: `median_depth_m(frame, box, center_fraction, min_valid_pixels) -> float | None`.
+  - Amostra só o miolo centrado da caixa, com largura e altura multiplicadas por `center_fraction`.
+  - Descarta pixels `<= 0` e não finitos.
+  - Retorna `None` se restarem menos de `min_valid_pixels`.
+  - Os valores vêm de `camera.json`: `depth_box_center_fraction: 0.5` e `min_valid_depth_pixels: 20`, validados em `(0, 1]` e `≥ 1`.
+  - Testes:
+    - bordas com fundo distante não alteram o resultado;
+    - NaN e zeros são ignorados;
+    - poucos pixels válidos retornam `None`.
+
+O mapa de testes da seção 5.10 inclui estes testes. D10: as velocidades ficam só em `config/navigation.json`.
+
+**5.12 Resolução do bloqueio (revisão 3, planner)**
+
+O `ruff 0.17.6` inclui `I001` (ordem de imports) nas regras padrão, e o plano não previa isso para arquivos fora do escopo. O escopo foi estendido a `signs/network.py` e `signs/runtime.py` só para ordenar imports (S11). Não se acrescenta `ignore` nem `per-file-ignores`, porque isso enfraqueceria a checagem (AGENT 1.4).
 
 ## 6. Steps
 
-- [x] **S1. Linha de base**
-  - Files: nenhum
-  - Do: registrar no Report:
-    - `find Trekking \( -type f -o -type l \) | wc -l`;
-    - `sha256sum` dos dois `.pt`;
-    - HEAD e `status --short` do firmware;
-    - `git -C T26 status --short | wc -l`.
-  - Done when: os valores estão no Report 9.1.
+- [x] **S1. Dependências, lint e configs novas**
+  - Files: `requirements.txt`, `requirements-dev.txt`, `pyproject.toml`, `config/bridge.json`, `config/camera.json`, `config/traffic_light.json`
+  - Do: 4 e 5.2. `.venv/bin/pip install -r requirements.txt -r requirements-dev.txt` (o torch CPU já está instalado).
+  - Test: `.venv/bin/python -m pytest -q` continua com 29 testes; `.venv/bin/python -m ruff check src tests` roda.
+  - Done when: as dependências estão instaladas e os 29 testes passam. Problemas de lint em arquivos ainda não tocados são registrados e corrigidos no passo que toca o arquivo; se sobrar algum em arquivo fora do escopo, BLOCKED.
 
-- [x] **S2. Criar `robocar/` e mover o projeto ativo**
-  - Files: 5.2
-  - Do: criar a árvore de 5.1 e executar 5.2 com `mv -n` (sem sobrescrever) ou `cp -a -n`. Nunca `rm`. Registrar N_cp.
-  - Done when: todos os destinos existem e as origens movidas com `mv` sumiram.
+- [x] **S2. `settings.py`**
+  - Test: `test_settings.py`.
+  - Done when: verde.
 
-- [x] **S3. Configs e caminhos**
-  - Files: `robocar/config/*.json`, `robocar/requirements.txt`, `robocar/src/robocar/signs/cli.py`, `robocar/pyproject.toml`
-  - Do: 5.5.
-  - Test: `cd robocar && PYTHONPATH=src python3 -c "import robocar.signs, robocar.traffic_light, robocar.navigation"`
-  - Done when: o comando sai com código 0.
+- [x] **S3. `bridge/protocol.py`**
+  - Test: `test_protocol.py`.
+  - Done when: verde.
 
-- [x] **S4. Quarentena**
-  - Files: `_para_revisar_excluir/Trekking/**`, `_para_revisar_excluir/INVENTARIO.md`
-  - Do: `mv -n Trekking _para_revisar_excluir/Trekking`; escrever o `INVENTARIO.md` conforme 5.3.
-  - Done when: `test ! -e Trekking` passa e o inventário cobre todos os itens de 5.3.
+- [x] **S4. `kinematics.py` + `odometry.py`**
+  - Test: `test_kinematics.py`, `test_odometry.py`.
+  - Done when: verde.
 
-- [x] **S5. Testes offline**
-  - Files: `robocar/tests/*.py`
-  - Do:
-    - `test_layout.py`: os módulos importam; os três JSON de `config/` carregam; os caminhos citados existem; nenhum `.py` em `src/` contém `serial`, `ttyACM` ou `"T1 "` (I1).
-    - `test_sign_manifest.py`: o SHA-256 dos pesos confere com o manifesto; as classes do manifesto são iguais a `list(LABEL_TO_ROUTE)`.
-    - `test_traffic_light.py`: com quadros NumPy sintéticos (círculos HSV vermelho, depois amarelo abaixo, depois verde abaixo), `ControleLargada` autoriza só após `FRAMES_VERDE` quadros verdes; verde isolado, sem a sequência, não autoriza.
-    - `test_sim_assets.py`: `trekking.sdf` é XML válido e tem o modelo `minicidade_asfalto` com tamanho `13.0 9.0`; o `.xacro` é XML válido e tem as 4 juntas de roda e as 2 de direção; `Chassi.stl` existe.
-    - `test_signs_runtime.py`, só se D4 = sim: `TrainedSignRuntime(..., device="cpu")` carrega e `detect()` numa imagem preta 640×480 retorna `reason == "no_detection"`.
-  - Ambiente (D4): `python3 -m venv robocar/.venv`; `robocar/.venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu`; depois `robocar/.venv/bin/pip install -r robocar/requirements.txt` (o torch já instalado satisfaz o pin). Se `torch==2.7.1` não existir no índice CPU, usar a versão CPU disponível mais próxima e registrar em 9.3. Os testes rodam com `robocar/.venv/bin/python -m pytest -q`. Se o pip do venv não tiver `pytest`, instalar `pytest` no venv.
-  - Done when: `cd robocar && .venv/bin/python -m pytest -q` passa.
+- [x] **S5. `bridge/backend.py` + `bridge/esp32_i2c.py`**
+  - Test: `test_esp32_backend.py`, com barramento falso definido no teste.
+  - Done when: verde.
 
-- [x] **S6. Build da simulação (sem executar o Gazebo)**
-  - Files: nenhum versionado (a saída vai para `robocar/.colcon/`)
-  - Do, em `robocar/`, dentro de `bash -c 'source /opt/ros/jazzy/setup.bash && …'`:
-    - o comando "Simulação compila" de `PROJECT.md` seção 8;
-    - `xacro sim/robot_description/urdf/robot.urdf.xacro > .colcon/robot.urdf`;
-    - `gz sdf -k sim/trekking_gazebo/worlds/trekking.sdf`;
-    - `gz sdf -k .colcon/robot.urdf`.
-  - Done when: 2 pacotes com build ok, e os dois `gz sdf -k` imprimem `Valid.` Se a resolução de `package://` falhar fora do ambiente instalado, rodar com `source .colcon/install/setup.bash` e registrar isso.
+- [x] **S6. `bridge/mock_esp32.py`**
+  - Test: `test_mock_esp32.py`.
+  - Done when: verde.
 
-- [x] **S7. Docs e `.gitignore`**
-  - Files: `robocar/README.md`, `.gitignore`
-  - Do:
-    - README seguindo `skills/writing.md`: o que é, pré-requisitos (Python 3.12, ROS 2 Jazzy para `sim/`), instalação, `pytest`, build do `sim/` e o exemplo `python -m robocar.signs.cli --source <img> --device cpu --full-frame`;
-    - `.gitignore` conforme D5.
-  - Done when: o README existe e o exemplo foi executado com imagem sintética (D4 = sim), ou o Report explica o motivo de não ter sido.
+- [x] **S7. `camera/`**
+  - Test: `test_camera.py`.
+  - Done when: verde.
 
-- [x] **S8. Rework (revisão 4): instalação reproduzível em CPU**
-  - Files: `robocar/requirements.txt`, `robocar/README.md`
-  - Do: em `requirements.txt`, fixar `torchvision==0.22.1`, ao lado de `torch==2.7.1`. Na seção "Instalação" do README, trocar a primeira linha de pip por `.venv/bin/pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cpu`, mantendo a seguinte (`-r requirements.txt pytest`). Na seção "Testes" e onde mais aparecer, o comando continua sendo `.venv/bin/python -m pytest -q`. Na nota de GPU, citar `torch` e `torchvision`.
-  - Test: criar um venv descartável no scratchpad, fora do repositório (`python3 -m venv /tmp/claude-1000/s/006548664777/scratchpad/venv_check`), executar ali os dois comandos de instalação do README (o cache do pip reaproveita os downloads) e rodar `PYTHONDONTWRITEBYTECODE=1 /tmp/claude-1000/s/006548664777/scratchpad/venv_check/bin/python -m pytest -q -p no:cacheprovider` a partir de `robocar/`.
-  - Done when: 29 testes passam no venv descartável e `robocar/.venv` também passa.
+- [x] **S8. `traffic_light.py` + `traffic_light_cli.py`**
+  - Do: 5.6.
+  - Test: `test_traffic_light.py`. `python -m robocar.traffic_light_cli --help` sai com 0.
+  - Done when: verde.
+
+- [x] **S9. `signs/` com `Route` + `navigation.py`**
+  - Do: 5.7 e 5.8; `config/navigation.json`.
+  - Test: `test_signs_runtime.py`, `test_sign_manifest.py`, `test_navigation.py`.
+  - Done when: verde, e o exemplo do CLI de placas do README roda numa imagem preta.
+
+- [x] **S10. Malha fechada, regras de layout e docs**
+  - Files: `tests/test_closed_loop.py`, `tests/test_layout.py`, `robocar/README.md`
+  - Do: 5.10; README conforme `skills/writing.md`.
+  - Done when: a seção 7 inteira passa.
+
+- [x] **S11. Resolução do bloqueio (revisão 3): lint em `signs/network.py` e `signs/runtime.py`**
+  - Files: `src/robocar/signs/network.py`, `src/robocar/signs/runtime.py`. O escopo da seção 4 é estendido pelo planner a estes dois arquivos, só para esta correção.
+  - Do: `.venv/bin/python -m ruff check --fix --no-cache src/robocar/signs/network.py src/robocar/signs/runtime.py`. A mudança permitida é apenas a ordenação de imports (`I001`). Nenhuma outra linha muda. O `import` tardio do torch e do ultralytics continua dentro do `try` em `runtime.py`.
+  - Test: `git diff --no-index` não se aplica, porque os arquivos são versionados; usar `git diff -- src/robocar/signs/network.py src/robocar/signs/runtime.py`, que é leitura. O diff deve conter só linhas de import e linhas em branco. `test_signs_runtime.py` passa.
+  - Done when: a seção 7 inteira passa, incluindo ruff com 0 problemas.
 
 ## 7. Verification
 
 ```bash
-test ! -e Trekking && test -d robocar && test -d _para_revisar_excluir
-cd robocar && .venv/bin/python -m pytest -q
-cd robocar && sha256sum models/signs/*.pt          # = manifest.json
-git -C robocar/firmware/trekking-firmware-ESP32 status --short            # vazio
-git -C robocar/firmware/trekking-firmware-ESP32 rev-parse --short HEAD    # 4d5b183
-cd robocar && bash -c 'source /opt/ros/jazzy/setup.bash && colcon --log-base .colcon/log build --base-paths sim --build-base .colcon/build --install-base .colcon/install && gz sdf -k sim/trekking_gazebo/worlds/trekking.sdf'
-find robocar _para_revisar_excluir \( -type f -o -type l \) -not -path '*/.colcon/*' -not -path '*/.venv/*' | wc -l   # = S1 + N_cp + arquivos novos do ciclo
-git -C _para_revisar_excluir/Trekking/trekking_sim_ws/src/Trekking_2026 status --short | wc -l   # 55, idêntico a S1
+cd robocar && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider    # todos verdes
+cd robocar && .venv/bin/python -m ruff check src tests --no-cache                             # 0 problemas
+cd robocar && sha256sum models/signs/*.pt                                                     # = manifest.json
+git -C robocar/firmware/trekking-firmware-ESP32 status --short                                # vazio
+git -C robocar/firmware/trekking-firmware-ESP32 rev-parse --short HEAD                        # 4d5b183
+cd robocar && .venv/bin/python -m robocar.traffic_light_cli --help                            # sai com 0 (PYTHONPATH=src)
+git status --short                                                                            # só arquivos do escopo da seção 4
 ```
 
 ## 8. Stop conditions
 
-- Qualquer operação que apague ou sobrescreva arquivo (`rm`, `git clean`, `mv` sem `-n` sobre destino existente).
-- Hash de peso diferente do manifesto depois do `mv`.
-- Qualquer teste ou comando que abra câmera, `/dev/tty*` ou `/dev/i2c*`, ou que rode `ros2 launch` ou `gz sim`.
-- Necessidade de editar arquivo do firmware ou de alterar a lógica de algum arquivo movido.
-- Comando que exige rede (pip, apt) quando D4 = não.
+- Qualquer teste ou comando que abra `/dev/i2c*`, `/dev/tty*`, câmera, `ros2 launch` ou `gz sim`.
+- Necessidade de editar o firmware, os pesos, `sim/` ou qualquer coisa em `_para_revisar_excluir/`.
+- Um teste do C1 só passaria mudando o que ele afirma, e não apenas os nomes: isso indica que a lógica mudou.
+- O teste de malha fechada exige mudar ganhos ou a geometria além dos valores de config herdados: registrar os números e parar.
+- Apagar arquivo existente (a refatoração edita no lugar; `traffic_light_cli.py` é arquivo novo).
 
 ---
 
 ## 9. Report
 
+<Written by the coder. Facts only. An empty subsection is written as `None`.>
+
 ### 9.1 Implemented
 
-**S1, linha de base.**
-- `find Trekking \( -type f -o -type l \) | wc -l` = **6204**.
-- `sha256sum` dos pesos: `robocar_6_placas.pt` = `70e896c4b9b2b77837a25383e48cf1c5db95ece2e3302ed672a40bacd86d007b`; `robocar_classificador_6_placas.pt` = `abce02408c6fdc7f863940781198b1ef3eecfdb956c9cc1142dc4df2af2ff333`.
-- Firmware: HEAD `4d5b183`, `git status --short` vazio (0 linhas).
-- `git -C T26 status --short | wc -l` = **55**; a saída completa foi guardada e é idêntica após a quarentena (`diff` sem diferenças).
+**T1 confirmado antes do S3.** `robocar/firmware/trekking-firmware-ESP32/include/components/i2c_general.hpp` foi lido: `CommandPacket` é `packed {uint8_t reg; uint8_t mode; float target_left; float target_right; uint8_t crc8;}` (11 B) e `StatusPacket` é `packed {uint8_t reg; uint8_t seq; uint16_t flags; float enc_left; float enc_right; uint8_t crc8;}` (13 B; o header ainda declara `enc_*` como `float`, L-004). O primeiro campo de ambos é `reg`, então `<BBff` = `reg=0x10, mode, a, b` e `<BBHii` = `reg=0x01, seq, flags, enc_l, enc_r`. O `crc8` do header é o CRC-8/SMBUS (poly `0x07`, init `0`). O CRC cobre os bytes 0..9 e 0..11, com `reg` incluído. Implementado assim, com o mesmo `encode_*`/`decode_*` no backend e no `MockEsp32Device`. `SmbusI2cBus` usa só `i2c_rdwr`: uma mensagem de escrita de 11 B (primeiro byte `0x10`), ou escrita de `[0x01]` + leitura de 13 B. Nenhum método `*_block_data`.
 
-**S2.** Árvore de 5.1 criada com `mkdir -p`; 5.2 executado só com `mv -n` e `cp -a -n`. **N_cp = 11**: 3 (`vision.json`, `navigation.py`, `navigation.json`) + 8 de `sim/` (4 em `trekking_gazebo/`: `CMakeLists.txt`, `package.xml`, `launch/spawn_robot.launch.py`, `worlds/trekking.sdf`; 4 em `robot_description/`: `CMakeLists.txt`, `package.xml`, `urdf/robot.urdf.xacro`, `meshes/Chassi.stl`). O firmware foi movido com o `.git` (49 arquivos), HEAD `4d5b183`, status vazio.
+- **S1.** `requirements.txt` (`numpy==2.5.5`, `opencv-python==5.1.0.95`, `smbus2==0.6.1`, mais os pins existentes), `requirements-dev.txt` (`pytest==9.2.0`, `ruff==0.17.6`), `[tool.ruff]` no `pyproject.toml`, `config/bridge.json`, `camera.json`, `traffic_light.json`. `pip install -r requirements.txt -r requirements-dev.txt` instalou só `smbus2` e `ruff` (o resto já estava no `.venv`; torch não foi reinstalado). 29 testes passaram e o ruff rodou, com 37 problemas pré-existentes, todos de estilo (I001, UP006, UP035, UP045, RUF022).
+- **S2.** `settings.py`: `ConfigError`, leitor estrito `_Section` (ausente, desconhecida, tipo, faixa, `null`), dataclasses congeladas `VehicleConfig`, `BridgeConfig`, `CameraConfig`, `TrafficLightConfig`, `NavigationConfig`, `VisionConfig` e os `load_*`. `load_vehicle` junta todas as chaves nulas, com o texto `todo` de cada uma, em um único `ConfigError`. `tests/conftest.py` traz o `VehicleConfig` de teste (valores do URDF, `max_speed_m_s=1.0`, `max_wheel_rad_s=40.0`, `encoder_ticks_per_rev=1000`).
+- **S3.** `bridge/protocol.py`: `DriveMode`, `StatusFlags`, `CommandPacket`, `StatusPacket`, `ProtocolError`, `CrcMismatchError`, `crc8_smbus`, codecs, mais `wrap_int32` (única implementação do wrap, usada pelo mock e pela odometria).
+- **S4.** `kinematics.py` (convenção REP-103 documentada uma vez no docstring; `WheelSpeeds` e `BodyMotion` são `NamedTuple`) e `odometry.py` (`Pose`, `normalize_angle_rad`, `wrapped_tick_delta`, `WheelOdometry` com ponto médio, primeira leitura só registra, `reset`).
+- **S5.** `bridge/backend.py` (`DriveCommand`, `RobotStatus`, `LinkLostError`, `RobotBackend`, `I2cBus`) e `bridge/esp32_i2c.py` (`Esp32I2cBackend`, `SmbusI2cBus`). Com CRC ruim abaixo do limite, `read_status` repassa `CrcMismatchError`; no 3º seguido levanta `LinkLostError`.
+- **S6.** `bridge/mock_esp32.py`: `MockEsp32Device` (I2cBus em bytes; watchdog; ticks por cinemática com acumulador fracionário e wrap `int32`; `seq` mod 256; `corrupt_next_status`, `freeze_seq`) e `MockEsp32Backend(Esp32I2cBackend)` com `.device`.
+- **S7.** `camera/source.py` (`Frame`, `CameraSource`, `FrameSequenceCamera`, `median_depth_m` com `center_fraction` e `min_valid_pixels`, T4) e `camera/realsense.py`.
+- **S8.** `traffic_light.py` reescrito no lugar: `LampColor`, `StartPhase`, `Region`, `detect_regions`, `detect_lamps`, `find_nearby_region`, `find_region_below`, `StartLightFsm`, `StartLightState`, `TrafficLightDetector`; relógio injetado, logging, literais em config, modo `require_full_sequence=false`. `traffic_light_cli.py` novo com a UI de webcam. Verificação extra, fora do repositório: o `detect_regions` novo foi comparado com o `detectar_regioes` original (lido de `git show HEAD`) em 40 quadros aleatórios × 3 cores, com 63 regiões idênticas em centro, diâmetro, bbox e área.
+- **S9.** `Route` (str Enum) em `signs/detector.py`; `SignObservation.route`; `build_sign_detector(VisionConfig, Path)`; `signs/cli.py` via `settings.load_vision`; `navigation.py` reescrito (`CircuitNavigator`, `NavState`, `NavigationStep`, `NoValidExitError`; Stanley idêntico; saturação T2; sem dead-reckoning, cones, `dwell` nem `print`); `config/navigation.json` novo (5.8).
+- **S11.** (revisão 3) `ruff check --fix --no-cache` rodado só em `src/robocar/signs/network.py` e `src/robocar/signs/runtime.py` (3 `I001` corrigidos). `git diff` de leitura confirma que só mudaram imports e linhas em branco: `network.py` ganhou 1 linha em branco após os imports; `runtime.py` separou os blocos stdlib / terceiros / locais (`from .detector import LABEL_TO_ROUTE, Detection` depois de `..image_input`), e ganhou uma linha em branco antes de `from .network import SignClassifier` dentro do `try`. O import tardio de `torch`/`ultralytics`/`SignClassifier` continua dentro do `try`. Nenhuma outra linha mudou. `ignore` e `per-file-ignores` não foram usados.
+- **S10.** `tests/test_closed_loop.py`, regras de import em `tests/test_layout.py` (AST: `smbus2` só em `esp32_i2c.py`, `pyrealsense2` só em `realsense.py`, núcleo sem backends concretos, `navigation` só importa `DriveCommand` do backend) e `robocar/README.md` conforme `skills/writing.md`.
 
-**S3.** `config/vision.json` = `robot.json["vision"]` com `sign_detector.manifest = "models/signs/manifest.json"`. `config/navigation.json` com as 11 chaves de 5.5. `config/vehicle.json` com as 8 chaves `{value, todo}` de 5.5. `requirements.txt` com `numpy`, `opencv-python`, `torch==2.7.1`, `ultralytics==8.4.215`. `pyproject.toml` com metadados mínimos e a seção pytest. `signs/cli.py`: `project_root()` devolve `Path(__file__).resolve().parents[3]`, sem fallback `ament_index_python`; `main()` lê `config/vision.json` e levanta `FileNotFoundError` com o caminho quando falta.
-
-**S4.** `mv -n Trekking _para_revisar_excluir/Trekking`; `_para_revisar_excluir/INVENTARIO.md` cobre todos os itens de 5.3, os movidos, os 11 copiados e as contagens.
-
-**S5.** `.venv` criado; torch 2.7.1+cpu do índice CPU (a versão pedida existe, sem desvio de versão); `requirements.txt`; `pytest` 9.2.0 (instalado, pois faltava). Cinco arquivos de teste em `robocar/tests/` (29 testes).
-
-**S6.** `colcon build` (2 pacotes), `xacro` e os dois `gz sdf -k` (ver 9.2).
-
-**S7.** `robocar/README.md` (segue `skills/writing.md`: o quê, pré-requisitos, instalação, testes, build do `sim/`, exemplo, licença; sem árvore de diretórios nem tabelas de configuração) e `.gitignore` raiz conforme D5. O exemplo do README foi executado com imagem preta sintética 640x480.
-
-**S8 (revisão 4).** `robocar/requirements.txt` agora fixa `torchvision==0.22.1` ao lado de `torch==2.7.1`. No `robocar/README.md`, a primeira linha de pip da seção "Instalação" virou `.venv/bin/pip install torch==2.7.1 torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cpu` (a segunda, `-r requirements.txt pytest`, ficou igual), e a nota de GPU cita `torch` e `torchvision`. O comando de testes do README segue `.venv/bin/python -m pytest -q`. Venv descartável em `/tmp/claude-1000/s/006548664777/scratchpad/venv_check` (fora do repositório): os dois comandos de instalação do README rodaram sem erro (`torch 2.7.1+cpu`, `torchvision 0.22.1+cpu`) e `pytest` passou com 29 testes.
-
-**Arquivos criados neste ciclo** (além dos N_cp = 11 copiados):
-- `robocar/config/vehicle.json`
-- `robocar/pyproject.toml`
-- `robocar/README.md`
-- `robocar/tests/test_layout.py`
-- `robocar/tests/test_sign_manifest.py`
-- `robocar/tests/test_traffic_light.py`
-- `robocar/tests/test_sim_assets.py`
-- `robocar/tests/test_signs_runtime.py`
-- `_para_revisar_excluir/INVENTARIO.md`
-- `.gitignore` (raiz; fora das contagens de A2)
-- Fora do versionamento e das contagens: `robocar/.venv/`, `robocar/.colcon/` (inclui `robot.urdf`).
-
-Arquivos editados (já existentes por mv/cp, edição autorizada): `robocar/requirements.txt`, `robocar/config/vision.json`, `robocar/config/navigation.json`, `robocar/src/robocar/signs/cli.py`.
+Malha fechada (A7), 50 Hz, relógio simulado, sem alterar ganhos nem geometria: largada (3,5; 4,0; π) até `esquina_1_norte_central` em 10,02 s simulados, pose odométrica (−0,724; 4,000; 3,142), distância 0,276 m (< `corner_turn_radius_m` 0,28). Com `set_sign(Route.LEFT)` o alvo seguinte é (−1,0; 1,1) e é alcançado em 7,36 s, pose (−1,000; 1,375; −1,571), distância 0,275 m. Nenhum `LinkLostError`; flags finais `MOTOR_ENABLED`.
 
 ### 9.2 Verification results
 
 | Check | Command | Result |
 |---|---|---|
-| A1 | `test ! -e Trekking && test -d robocar && test -d _para_revisar_excluir` | passa (`A1ok`) |
-| S3 import | `cd robocar && PYTHONPATH=src python3 -c "import robocar.signs, robocar.traffic_light, robocar.navigation"` | rc=0 |
-| A4 / S5 | `cd robocar && .venv/bin/python -m pytest -q -p no:cacheprovider` | `29 passed in 2.70s` (revisão 4, rerodado) |
-| S8 venv descartável | `cd robocar && PYTHONDONTWRITEBYTECODE=1 /tmp/claude-1000/s/006548664777/scratchpad/venv_check/bin/python -m pytest -q -p no:cacheprovider` após os dois pip do README | `29 passed in 2.92s`; `torch 2.7.1+cpu`, `torchvision 0.22.1+cpu` |
-| A4, python do sistema | `cd robocar && python3 -m pytest -q -p no:cacheprovider` | `1 failed, 28 passed`: `test_signs_runtime.py` falha com `RuntimeError: Dependências de IA ausentes` (o `python3` do sistema não tem torch/ultralytics; ver 9.3) |
-| A3 pesos | `cd robocar && sha256sum models/signs/*.pt` | `70e896c4...007b` e `abce0240...f333`, iguais ao manifesto (também coberto por `test_sign_manifest.py`) |
-| A3 firmware | `git -C robocar/firmware/trekking-firmware-ESP32 status --short` / `rev-parse --short HEAD` | vazio (0 linhas) / `4d5b183` |
-| A3 Trekking_2026 | `git -C _para_revisar_excluir/Trekking/trekking_sim_ws/src/Trekking_2026 status --short \| wc -l` | `55`; `diff` com a saída de S1: idêntico |
-| A5 colcon | `cd robocar && bash -c 'source /opt/ros/jazzy/setup.bash && colcon --log-base .colcon/log build --base-paths sim --build-base .colcon/build --install-base .colcon/install && gz sdf -k sim/trekking_gazebo/worlds/trekking.sdf'` | `Summary: 2 packages finished`; `Valid.` (sem `source .colcon/install/setup.bash`) |
-| A5 xacro | `xacro sim/robot_description/urdf/robot.urdf.xacro > .colcon/robot.urdf` | rc=0, 11813 bytes |
-| A5 URDF | `gz sdf -k .colcon/robot.urdf` | `Valid.`, rc=0; 2 avisos `gz_frame_id` não definido em SDF (sensor `realsense_imu`), copiado como filho |
-| A2 contagem | `find robocar _para_revisar_excluir \( -type f -o -type l \) -not -path '*/.colcon/*' -not -path '*/.venv/*' \| wc -l` | `6224` = 6204 + 11 + 9 |
-| A6 | `test_signs_runtime.py` (`TrainedSignRuntime(..., device="cpu")` + `detect()` em imagem preta 640x480) | passa: `reason == "no_detection"` |
-| A7 | `test_layout.py` | passa: `wheel_radius_m.value == 0.0325`, placeholders `null` com `todo` |
-| S7 exemplo | `PYTHONPATH=src .venv/bin/python -m robocar.signs.cli --source <png preto 640x480> --device cpu --full-frame` | rc=0, saída `{"label": null, "score": 0.0, "reason": "no_detection", ..., "frame": 0, "processing_ms": 67.4}` |
-| Git raiz | `git status --short` | ` M LATER.md`, ` M PROJECT.md`, ` M TASKS.md`, `?? .gitignore`, `?? robocar/`; nenhum git alterou estado |
-
-Versões no `.venv`: `torch 2.7.1+cpu`, `torchvision 0.22.1+cpu`, `ultralytics 8.4.215`, `numpy 2.5.5`, `opencv-python 5.1.0.95`, `pytest 9.2.0`.
+| Testes (A1) | `cd robocar && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider` | **187 passed** em 3,68 s (29 no início). Por arquivo: camera 9, closed_loop 2, esp32_backend 24, kinematics 7, layout 34, mock_esp32 18, navigation 24, odometry 7, protocol 19, settings 22, sign_manifest 4, signs_runtime 2, sim_assets 3, traffic_light 12 |
+| Lint (A2) | `cd robocar && .venv/bin/python -m ruff check src tests --no-cache` | **All checks passed!**, 0 problemas, exit 0 (após S11) |
+| Pesos | `cd robocar && sha256sum models/signs/*.pt` | `70e896c4…d007b` (`robocar_6_placas.pt`) e `abce0240…f333` (`robocar_classificador_6_placas.pt`), iguais ao `manifest.json` (também coberto por `test_sign_manifest.py`) |
+| Firmware limpo (A9) | `git -C robocar/firmware/trekking-firmware-ESP32 status --short` | vazio |
+| S11 (diff de leitura) | `git diff -- src/robocar/signs/network.py src/robocar/signs/runtime.py` | só linhas de import e linhas em branco (ver 9.1 S11) |
+| Firmware HEAD | `git -C robocar/firmware/trekking-firmware-ESP32 rev-parse --short HEAD` | `4d5b183` |
+| CLI do semáforo | `cd robocar && PYTHONPATH=src .venv/bin/python -m robocar.traffic_light_cli --help` | saída de ajuda, exit 0 |
+| CLI de placas (S9) | `PYTHONPATH=src .venv/bin/python -m robocar.signs.cli --source <imagem preta 640x480> --device cpu --full-frame` | `{"route": null, "score": 0.0, "reason": "no_detection", ...}`, exit 0 |
+| Escopo do diff | `git status --short` | só arquivos da seção 4 (mais `signs/network.py` e `signs/runtime.py`, estendidos pela revisão 3): modificados `TASKS.md` e os previstos em "Modify" (mais `config/navigation.json`); novos `bridge/`, `camera/`, `settings.py`, `kinematics.py`, `odometry.py`, `traffic_light_cli.py`, 3 configs, `requirements-dev.txt` e os testes novos. Nenhum `__pycache__`, `.pytest_cache` ou `.ruff_cache` novo dentro do repositório |
+| A3 a A8 | cobertos por `test_protocol`, `test_mock_esp32`, `test_esp32_backend`, `test_odometry`, `test_closed_loop`, `test_settings` | verdes (CRC `0xF4`, 11 B e 13 B, watchdog 0,24 s vs. 0,26 s, `LinkLostError` com 3 CRCs e com `seq` parado, `ValueError` nos limites, wrap `int32`, `vehicle.json` real levanta `ConfigError` com as 3 chaves e o texto `todo`) |
 
 ### 9.3 Deviations from the plan
 
-- **`python3` do sistema vs. venv.** A seção 7 e A4 dizem `python3 -m pytest -q`, mas D4 = sim cria o teste de runtime, que exige torch; o `python3` do sistema não o tem. O "Done when" de S5 usa `.venv/bin/python` e passa. O `python3` do sistema roda 28 de 29 testes. Nenhum teste foi pulado ou afrouxado.
-- **`torchvision` CPU.** O `pip install -r requirements.txt` puxou `torchvision 0.22.1` do PyPI (build com CUDA), incompatível com o torch CPU (`operator torchvision::nms does not exist`). Corrigido com `pip install --force-reinstall --no-deps torchvision==0.22.1 --index-url https://download.pytorch.org/whl/cpu`, mesmo índice aprovado. Desvio menor: só o ambiente `.venv`, nenhum arquivo do projeto.
-- **S8:** nenhum desvio. A revisão 4 torna o desvio de `torchvision` CPU descrito acima parte do plano (pin + índice CPU no README).
-- **Sem bytecode e sem cache.** Para que `__pycache__` e `.pytest_cache` não virassem arquivos extras que eu não poderia apagar, os comandos rodaram com `PYTHONDONTWRITEBYTECODE=1` e `-p no:cacheprovider`. Resultados idênticos.
-- **`requirements.txt`**: os comentários do original (sobre `cv_bridge` e ROS) saíram junto com a edição, e `numpy` e `opencv-python` entraram sem versão, como em 4; `requirements-vision.txt` não os listava.
-- **Efeito fora do repositório:** o primeiro `import ultralytics` criou `~/.config/Ultralytics/settings.json`.
+- **Ordem de escrita.** O teste do S2 depende de `DriveMode` (S3), de `Route` (S9) e do novo `navigation.json` (S9). Por isso o `protocol.py`, o `Route` em `signs/detector.py` e o `config/navigation.json` foram escritos antes de rodar o S2. O conteúdo e o teste de cada passo ficaram nos próprios passos, e as caixas foram marcadas na ordem.
+- **`config/navigation.json`.**
+  - `waypoints[].x/y` viraram `x_m/y_m`.
+  - `origin_x/origin_y/origin_yaw` viraram `start_finish{x_m, y_m, yaw_rad}`.
+  - Saíram `dwell_time_s`, `max_throttle` e `corner_throttle` (D10, D11).
+  - Entraram `street_x_m`, `street_y_m`, `prohibition_priority`, `cruise_speed_m_s`, `corner_speed_m_s` e os ganhos de 5.8.
+- **Nomes das esquinas.** A tabela `CITY_CORNERS` foi removida (o grid já está em `street_x_m`/`street_y_m`). Esquinas resolvidas por placa se chamam `corner_x{i}_y{j}` (índices do grid), e não mais `esquina_fatec_nw` etc.
+- **`StartLightState`** ganhou o campo `confirmed_frames` (além de `phase`, `start_authorized`, `selected_region`), para a UI manter o contador "Confirmacao n/N".
+- **Tipos de configuração.** `Corner`, `HsvRange`, `ColorTriplet[T]` e `StartFinishConfig` ficam em `settings.py`, para evitar import circular com `navigation` e `traffic_light`. `settings.py` importa `DriveMode` e `Route`.
+- **`vision.json`.** As chaves legadas que nenhum código usa ficam numa lista explícita `VISION_UNUSED_KEYS`, aceitas e ignoradas, porque o plano não permite editar o arquivo. Chave fora da lista é rejeitada.
+- **`kinematics`** devolve `WheelSpeeds` e `BodyMotion` (`NamedTuple`, compatíveis com `tuple[float, float]`). `wrap_int32` mora em `protocol.py`, e `odometry.py` importa de lá (o grafo 5.1 não mostrava essa aresta).
+- **Mock.**
+  - `MockEsp32Device` aceita `initial_enc_ticks` (usado no teste de wrap).
+  - Modo 3 (`OPEN_LOOP_PWM`) não move nada.
+  - `ESTOP_ACTIVE` e `ENCODER_FAULT` nunca acendem (o contrato não diz quando).
+  - Endereço errado levanta `OSError(ENXIO)`, e escrita malformada que não seja CRC levanta `ProtocolError`.
+- **Navegador.** Ao alcançar uma esquina, o passo vem com `CORNER_REACHED` e comando de parada por um ciclo; o código antigo avançava e seguia no mesmo ciclo. Na última esquina sem `loop` o estado vai direto a `FINISHED`. `set_sign` fora de `DRIVING`/`CORNER_REACHED` levanta `RuntimeError`. O construtor levanta `ValueError` se `cruise_speed_m_s > max_speed_m_s` ou `corner_speed_m_s > cruise_speed_m_s` (D10), e a saturação T2 continua no comando.
+- **CLIs.**
+  - `traffic_light_cli`: `--area-minima` virou `--min-area-px2`, a resolução vem de `camera.json`, e erros retornam exit 1.
+  - `signs.cli`: arquivo de visão ausente agora levanta `ConfigError` (antes `FileNotFoundError`).
+- **I4 vs. T1.** `test_esp32_backend.py` instancia `SmbusI2cBus`, como exige T1, sempre com um módulo `smbus2` falso injetado em `sys.modules` (`monkeypatch`). O `smbus2` real nunca é aberto.
+- **`ruff --fix`** nos arquivos de `signs/` que o plano manda tocar (`detector.py`, `factory.py`, `cli.py`, `__init__.py`) trocou `Optional/Tuple/Sequence` por tipos nativos e reordenou imports. Em `detector.py` o campo `label` virou `route`.
+- **`traffic_light`.** Removi os `max(x, 1)` contra divisão por zero (o diâmetro é sempre ≥ 1 pela bbox), e a comparação com o original mostrou resultado idêntico. `TrafficLightDetector` ganhou `reset` e `last_lamps` (a CLI desenha as candidatas).
 
 ### 9.4 Problems encountered and fixed
 
-- `test_black_frame_yields_no_detection_on_cpu` falhou com `RuntimeError: operator torchvision::nms does not exist`. Causa: `torchvision` CUDA do PyPI com `torch` CPU. Correção: reinstalar `torchvision==0.22.1+cpu` (ver 9.3). 29 testes passam.
+- Teste de wrap do `MockEsp32Device` esperava o sinal errado para a roda direita (começava perto de −2³¹ e só avançava). Era erro do teste, e foi reescrito para checar a contagem pós-wrap.
+- Teste de `seq` congelado fazia a segunda leitura já estourar o timeout. Foi reordenado (uma leitura, congela, avança o relógio, lê).
+- Teste de wrap da odometria tinha expectativa errada de metade da distância. Corrigido para `x = r·Δθ` das duas rodas.
+- `B008` no `test_esp32_backend.py` (`StatusFlags(0)` como default): trocado por constante `NO_FLAGS`.
+- `ruff --fix` reordenou imports da `traffic_light_cli.py` (`I001`).
 
 ### 9.5 Blocked or unresolved
 
-None.
+None. O bloqueio da revisão 2 (3 `I001` em `signs/network.py` e `signs/runtime.py`, fora do escopo) foi resolvido pela revisão 3 (seção 5.12, passo S11): o escopo foi estendido pelo planner e o `ruff check --fix` só ordenou imports. `ruff check src tests --no-cache` fecha com 0 problemas e o S10 foi marcado.
 
 ### 9.6 Observations
 
-- O `python3 -m pytest -q` puro do `PROJECT.md` seção 8 e da seção 7 falha no teste de runtime fora do `.venv`; o planner decide se atualiza o comando para `.venv/bin/python -m pytest -q`.
-- `requirements.txt` fixa `torch` e `torchvision` (S8), mas não `numpy` nem `opencv-python`; o `pip` pegou `numpy 2.5.5` e `opencv-python 5.1.0.95`. O README instala `torch` e `torchvision` do índice CPU primeiro.
-- O pip do venv descartável criou `ultralytics-platform`, `polars` e outras dependências transitivas; só no venv fora do repositório.
-- O URDF gerado tem `camera_joint`, `camera_imu_joint` e o sensor `realsense_imu` (só IMU); a nota 3.1 diz "sem câmera RGB/profundidade", consistente. `gz sdf -k` avisa de `gz_frame_id` no sensor IMU, sem efeito na validade.
-- O raio da roda do URDF segue 0,033 contra 0,0325 do `vehicle.json` (L-006, fora do escopo).
-- Os testes de semáforo imprimem `[INFO]`/`[DEBUG]` do `ControleLargada` (`print` no arquivo movido, fora do escopo por 5.4).
-- `.gitignore` ignora o firmware; o `git status` raiz mostra apenas `robocar/` novo e `.gitignore`.
-- O `_para_revisar_excluir/Trekking/.../Trekking_2026` tem `__pycache__` e `build/` dentro; contados em A2 como estavam.
+- `settings.py` tem 460 linhas (sinal de AGENT 4.4): o leitor estrito `_Section` e os dataclasses poderiam ficar em módulos separados.
+- Há 42 linhas com mais de 110 caracteres em `src/` e `tests/`. O `[tool.ruff] line-length = 110` só vale para `ruff format`, e o `E501` não está nas regras padrão. O `ruff format` não foi rodado, porque reformataria código não tocado.
+- `vision.json` ainda tem 13 chaves legadas que nenhum código usa. `image_size` repete `width_px`/`height_px` de `camera.json`, e `largada_chegada` em `waypoints` repete `start_finish` em `navigation.json`.
+- `RealSenseCamera` só teve o caminho de erro (sem `pyrealsense2`) testado. A API do pacote (`pipeline`, `align`, `wait_for_frames`, `depth_scale`) foi escrita sem poder verificar, porque o pacote não está instalado e é proibido abrir câmera. Ela não está em `requirements.txt`, e a disponibilidade do wheel na RPi 5 (ARM) deve ser confirmada no checklist de pista (L-003).
+- O exemplo da webcam no README (`traffic_light_cli --camera-index 0`) não foi executado, pois câmera é proibida. O `--help` retorna 0, e o exemplo de placas foi executado numa imagem preta.
+- O contrato não define quando acendem `ESTOP_ACTIVE` e `ENCODER_FAULT`, nem o que o modo 3 faz, então o mock não os simula. A FSM do C3 precisa tratar essas flags como vindas só do firmware real.
+- Firmware (L-004): o header continua com `enc_*` `float` e sem implementar protocolo, watchdog nem modo 2. O backend segue `PROJECT.md` 6.1 e não o header.
+- O guiamento em esquina fica a ~0,276 m do alvo no instante em que é declarada a chegada (tolerância 0,28 m), de modo que o carro vira em arco com raio mínimo ~0,26 m (limite de esterço). O comando de parada de um ciclo em `CORNER_REACHED` não é um comportamento desejado em pista: a FSM do C3 deve decidir se para ou segue.
+- `traffic_light_cli`, `signs.cli` e `RealSenseCamera` usam `cv2.VideoCapture`/`pyrealsense2`, e portanto não têm teste automatizado de ponta a ponta (câmera proibida em teste).
 
 ### 9.7 Proposed next steps
 
-- C2 (L-001): codec I2C, backends, odometria e carregador de `vehicle.json` que falha com `null`; o `vehicle.json` já tem a estrutura.
-- `torchvision` agora está pinado (S8). `numpy` e `opencv-python` seguem sem pin; decidir se pinar.
-- Atualizar o comando de testes em `PROJECT.md` seção 8 para o `.venv`.
+- C3 (M3): Mission Manager e FSM sobre `RobotBackend`, `StartLightFsm`, `CircuitNavigator` e `LinkLostError`, com janela de leitura de placa (L-002) e tratamento das flags de watchdog e e-stop.
+- Preencher `max_speed_m_s`, `max_wheel_rad_s` e `encoder_ticks_per_rev` em `config/vehicle.json`, pois sem isso `load_vehicle` recusa o arquivo e o backend não sobe com o carro.
+- L-004: implementar no firmware o contrato 6.1 (`i2c_general.hpp`, modo 2, watchdog 250 ms, `enc_*` `int32`). O `MockEsp32Device` serve de especificação executável.
+- Checklist de pista (L-003): validar `RealSenseCamera` com o hardware e os HSV do semáforo com a câmera real.
 
 ---
 
 ## 10. Review
 
-**Verdict:** ACCEPTED (revisão 4, após rework S8)
+**Verdict:** ACCEPTED (revisão 3; o bloqueio de lint foi resolvido pelo S11)
 
 | Criterion | Met | Evidence |
 |---|---|---|
-| A1 | sim | `test ! -e Trekking`; `robocar/` e `_para_revisar_excluir/` existem |
-| A2 | sim | 6224 = 6204 (S1) + 11 (N_cp) + 9 arquivos novos; recontado pelo planner |
-| A3 | sim | SHA-256 dos dois `.pt` = manifesto; firmware com `status` vazio em `4d5b183`; `Trekking_2026` com 55 linhas, igual a S1 |
-| A4 | sim | `.venv/bin/python -m pytest -q`: 29 passed (rerodado pelo planner) |
-| A5 | sim | colcon com 2 pacotes ok; `gz sdf -k` `Valid.` no mundo e no URDF (rerodado pelo planner) |
-| A6 | sim | `test_signs_runtime.py` carrega os pesos em CPU e retorna `no_detection` |
-| A7 | sim | `INVENTARIO.md` cobre 5.3; `vehicle.json` com 0,0325 e os TODO |
+| A1 | sim | 187 passed (rerodado pelo planner); nenhum acesso a câmera, I2C ou serial |
+| A2 | sim | `ruff check src tests --no-cache`: All checks passed (rerodado) |
+| A3 | sim | `test_protocol.py`: CRC `0xF4`, 11 B e 13 B, layout comparado com `struct`; código de `protocol.py` lido pelo planner |
+| A4 | sim | `test_mock_esp32.py` (0,24 s vs. 0,26 s, `bit3`, ticks, wrap) |
+| A5 | sim | `test_esp32_backend.py`; `esp32_i2c.py` lido: só `i2c_rdwr`, 11 B começando em `0x10`, escrita `[0x01]` + leitura de 13 (T1) |
+| A6 | sim | `test_odometry.py`; `kinematics.py` usa `track_width_rear_m` e documenta REP-103 (T3) |
+| A7 | sim | Malha fechada: esquina 1 em 10,02 s; após `LEFT`, (−1,0; 1,1) em 7,36 s; sem `LinkLostError` |
+| A8 | sim | `test_settings.py`; o `vehicle.json` real recusa as 3 chaves TODO |
+| A9 | sim | Firmware com `status` vazio; hashes OK (rerodado) |
 
 **Findings:**
-- Na revisão 3, o comando de instalação do README reproduzia um `torchvision` CUDA incompatível com o torch CPU. Foi corrigido no rework S8 e validado num venv limpo.
-- `navigation.py` e `sim/**` são idênticos às origens (`cmp` e `diff -rq`). Em `signs/`, só `cli.py` mudou, conforme 5.5.
-- O layout dos arquivos do loop foi mantido. Nenhum `rm` e nenhum git com mudança de estado.
+- T2: `navigation.py` satura velocidade e esterço antes de criar o `DriveCommand` (linhas 148–152), e a barreira do backend continua.
+- T4: `median_depth_m` amostra o miolo, descarta pixels ≤0 e não finitos e exige um mínimo de pixels.
+- Os desvios de 9.3 são todos internos ou de nomes de config, sem mudança de contrato.
+- A remoção de `max(x, 1)` no semáforo foi conferida pelo coder contra o original, com resultado idêntico em 63 regiões.
 
 | Report item | Disposition |
 |---|---|
-| 9.3 `python3` do sistema vs. venv | aceito; `PROJECT.md` seção 8 corrigida (emenda 2026-12-03) |
-| 9.3 torchvision CPU | aceito; tornado reproduzível no S8 |
-| 9.3 sem bytecode/cache | aceito |
-| 9.3 `requirements.txt` sem comentários ROS | aceito (ROS fora do núcleo) |
-| 9.3 `~/.config/Ultralytics/settings.json` | aceito; efeito normal da biblioteca, fora do repo |
-| 9.6 numpy/opencv sem versão | LATER L-007 |
-| 9.6 aviso `gz_frame_id` no URDF | LATER L-008 |
-| 9.6 raio 0,033 no URDF | já em L-006 |
-| 9.6 `print` no `ControleLargada` | próximo ciclo (L-001: logging) |
-| 9.6 venv descartável com pacotes extras | aceito; fora do repo |
+| 9.3 ordem de escrita, tipos em `settings.py`, `NamedTuple`, `wrap_int32` em `protocol.py` | aceito |
+| 9.3 reestruturação de `navigation.json` e nomes `corner_x{i}_y{j}` | aceito |
+| 9.3 `CORNER_REACHED` com parada de um ciclo | próximo ciclo: a FSM (C3) decide se para ou segue (L-002) |
+| 9.3 `confirmed_frames`, `reset`/`last_lamps`, mudanças nas CLIs | aceito |
+| 9.3 `VISION_UNUSED_KEYS` | LATER L-011 (limpar `vision.json`) |
+| 9.3 `SmbusI2cBus` instanciado com `smbus2` falso | aceito (I4 preservado) |
+| 9.3 mock sem `ESTOP_ACTIVE`/`ENCODER_FAULT`/modo 3 | aceito; a FSM (C3) trata essas flags como vindas do firmware |
+| 9.6 `settings.py` com 460 linhas | LATER L-010 |
+| 9.6 linhas com mais de 110 caracteres sem `ruff format` | LATER L-010 |
+| 9.6 `vision.json` legado e duplicações | LATER L-011 |
+| 9.6 `RealSenseCamera` sem hardware; wheel para ARM | já em L-003 (checklist de pista) |
+| 9.6 exemplo de webcam não executado | aceito (câmera proibida); L-003 |
+| 9.6 firmware divergente | já em L-004 |
+| 9.6 chegada a 0,276 m e raio mínimo | próximo ciclo (L-002) |
+| 9.7 preencher `vehicle.json` | escalado ao humano no fechamento |

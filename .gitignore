@@ -4,3 +4,4 @@ robocar/.colcon/
 robocar/firmware/trekking-firmware-ESP32/
 __pycache__/
 .pytest_cache/
+.ruff_cache/

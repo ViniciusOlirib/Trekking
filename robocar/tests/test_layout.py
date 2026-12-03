@@ -1,3 +1,4 @@
+import ast
 import importlib
 import json
 from pathlib import Path
@@ -5,11 +6,39 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIGS = ("vision.json", "navigation.json", "vehicle.json")
+SRC = ROOT / "src"
+CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "bridge.json", "camera.json", "traffic_light.json")
 FORBIDDEN_TOKENS = ("serial", "ttyACM", '"T1 ')
+CORE_FILES = ("kinematics.py", "odometry.py", "navigation.py", "traffic_light.py", "signs/*.py")
+CONCRETE_BACKENDS = ("robocar.bridge.esp32_i2c", "robocar.bridge.mock_esp32", "robocar.camera.realsense")
+MODULES = [
+    "robocar.signs", "robocar.traffic_light", "robocar.traffic_light_cli", "robocar.navigation",
+    "robocar.image_input", "robocar.settings", "robocar.kinematics", "robocar.odometry",
+    "robocar.bridge.protocol", "robocar.bridge.backend", "robocar.bridge.esp32_i2c",
+    "robocar.bridge.mock_esp32", "robocar.camera.source", "robocar.camera.realsense",
+]
 
 
-@pytest.mark.parametrize("module", ["robocar.signs", "robocar.traffic_light", "robocar.navigation", "robocar.image_input"])
+def imported_names(path):
+    """Todos os módulos importados em `path` (também dentro de funções), com imports relativos resolvidos."""
+    package = path.relative_to(SRC).with_suffix("").parts[:-1]
+    names = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = list(package[:len(package) - node.level + 1]) if node.level else []
+            resolved = ".".join(base + ([node.module] if node.module else []))
+            names.add(resolved)
+            names.update(f"{resolved}.{alias.name}" for alias in node.names)
+    return names
+
+
+def core_paths():
+    return [path for pattern in CORE_FILES for path in (SRC / "robocar").glob(pattern)]
+
+
+@pytest.mark.parametrize("module", MODULES)
 def test_module_imports(module):
     importlib.import_module(module)
 
@@ -55,3 +84,27 @@ def test_source_has_no_legacy_serial_protocol():
         if token in path.read_text(encoding="utf-8")
     ]
     assert offenders == []
+
+
+def test_smbus2_is_imported_only_by_the_i2c_backend():
+    importers = {path.relative_to(SRC / "robocar").as_posix() for path in (SRC / "robocar").rglob("*.py")
+                 if any(name.split(".")[0] == "smbus2" for name in imported_names(path))}
+    assert importers == {"bridge/esp32_i2c.py"}
+
+
+def test_pyrealsense2_is_imported_only_by_the_realsense_camera():
+    importers = {path.relative_to(SRC / "robocar").as_posix() for path in (SRC / "robocar").rglob("*.py")
+                 if any(name.split(".")[0] == "pyrealsense2" for name in imported_names(path))}
+    assert importers == {"camera/realsense.py"}
+
+
+def test_core_modules_do_not_import_concrete_backends():
+    offenders = [f"{path.relative_to(SRC)}: {name}" for path in core_paths()
+                 for name in imported_names(path) if name in CONCRETE_BACKENDS]
+    assert core_paths() and offenders == []
+
+
+def test_navigation_takes_only_the_command_type_from_the_bridge_backend():
+    bridge_imports = {name for name in imported_names(SRC / "robocar/navigation.py")
+                      if name.startswith("robocar.bridge")}
+    assert bridge_imports == {"robocar.bridge.backend", "robocar.bridge.backend.DriveCommand"}

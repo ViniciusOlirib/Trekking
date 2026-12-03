@@ -1,8 +1,9 @@
+import json
 from pathlib import Path
 
 import numpy as np
 
-from robocar.signs.detector import SignDetector
+from robocar.signs.detector import Route, SignDetector, SignObservation
 from robocar.signs.runtime import TrainedSignRuntime
 
 MANIFEST = Path(__file__).resolve().parents[1] / "models/signs/manifest.json"
@@ -13,4 +14,9 @@ def test_black_frame_yields_no_detection_on_cpu():
     runtime = TrainedSignRuntime(MANIFEST, device="cpu")
     observation = SignDetector(runtime).detect(BLACK_FRAME_BGR)
     assert observation.reason == "no_detection"
-    assert observation.label is None
+    assert observation.route is None
+
+
+def test_observation_diagnostics_serialize_the_route_as_json_text():
+    record = SignObservation(Route.NO_LEFT, 0.9, "accepted").diagnostics()
+    assert json.loads(json.dumps(record, allow_nan=False))["route"] == "no_left"

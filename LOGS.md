@@ -17,3 +17,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - Projeto ativo reunido em `robocar/`: leitor de placas e semáforo testados offline, simulação Gazebo compila; `Trekking/` foi para a quarentena sem perda (6224 arquivos).
 - Revisões 2 e 3 vieram das respostas do humano (Gazebo entra no escopo; `sim/` copiado e torch só em CPU). Revisão 4 fez rework do `torchvision` CUDA baixado do PyPI.
 - M1 concluído, aguarda confirmação do humano. Emenda da seção 8 do `PROJECT.md` (testes no `.venv`) aplicada.
+
+## Cycle 2, Contrato I2C, backends, odometria e interfaces padronizadas (2026-12-03)
+
+- Navegador guia o carro até a esquina pelos bytes do protocolo I2C (CRC, watchdog, odometria) contra um ESP32 simulado; firmware e pesos intocados.
+- Revisão 2 com travas T1–T4 do humano. Bloqueio na revisão 2 por `I001` do ruff em dois arquivos fora do escopo, resolvido na revisão 3 só com ordenação de imports.
+- M2 concluído, aguarda confirmação do humano. L-001 e L-007 resolvidos; L-010 e L-011 adicionados.

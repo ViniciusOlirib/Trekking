@@ -1,21 +1,35 @@
 """Contrato entre inferência visual e navegação. Não comanda atuadores."""
-from dataclasses import asdict, dataclass
 import math
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
+from enum import Enum
 from numbers import Real
-from typing import Optional, Protocol, Sequence, Tuple
+from typing import Protocol
+
 from ..image_input import require_bgr
 
 
 def finite_number(value):
     return isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
 
+
+class Route(str, Enum):
+    """Instrução de uma placa de trânsito. O valor é o texto usado em JSON e logs."""
+    RIGHT = "right"
+    LEFT = "left"
+    STRAIGHT = "straight"
+    NO_RIGHT = "no_right"
+    NO_LEFT = "no_left"
+    NO_STRAIGHT = "no_straight"
+
+
 LABEL_TO_ROUTE = {
-    "virar_direita": "right",
-    "virar_esquerda": "left",
-    "seguir_em_frente": "straight",
-    "proibido_virar_direita": "no_right",
-    "proibido_virar_esquerda": "no_left",
-    "proibido_seguir_em_frente": "no_straight",
+    "virar_direita": Route.RIGHT,
+    "virar_esquerda": Route.LEFT,
+    "seguir_em_frente": Route.STRAIGHT,
+    "proibido_virar_direita": Route.NO_RIGHT,
+    "proibido_virar_esquerda": Route.NO_LEFT,
+    "proibido_seguir_em_frente": Route.NO_STRAIGHT,
 }
 
 
@@ -23,7 +37,7 @@ LABEL_TO_ROUTE = {
 class Detection:
     label: str
     score: float
-    box: Tuple[float, float, float, float]
+    box: tuple[float, float, float, float]
 
     def __post_init__(self):
         if not isinstance(self.label, str) or self.label not in LABEL_TO_ROUTE:
@@ -46,11 +60,11 @@ class Runtime(Protocol):
 
 @dataclass(frozen=True)
 class SignObservation:
-    label: Optional[str]
+    route: Route | None
     score: float
     reason: str
-    detections: Tuple[Detection, ...] = ()
-    selected_box: Optional[Tuple[float, float, float, float]] = None
+    detections: tuple[Detection, ...] = ()
+    selected_box: tuple[float, float, float, float] | None = None
 
     def diagnostics(self):
         result = asdict(self)

@@ -1,977 +1,297 @@
+"""Detector do semáforo de largada: três lâmpadas verticais (vermelho, amarelo, verde) e a FSM da sequência.
 
-## Importando as Bibliotecas ## 
+Detector original de Vitor Augusto Tibério (RoboCar Race 2026), padronizado com tipos, parâmetros em
+`config/traffic_light.json`, relógio injetado e logging. A autorização é só lógica: nenhum motor é acionado.
+Os HSV precisam ser validados com a câmera que vai no robô (checklist de pista).
+"""
+import logging
+import math
+from dataclasses import dataclass
+from enum import Enum
+
 import cv2
 import numpy as np
-import argparse
-import time
 
-# ============================================================
-# ROBOCAR RACE 2026
-# Detector de semáforo - Webcam USB
-# @author: Vitor Augusto Tibério - vitortiberio@usp.br
-# ============================================================
+from .image_input import require_bgr
+from .settings import ColorTriplet, TrafficLightConfig
 
-# ============================================================
-# Definição dos parâmetros de detecção
-# ============================================================
-
-# Faixas HSV iniciais (OpenCV: H = 0.179)
-#
-# H (Hue): tonalidade da cor.
-# S (Saturation): saturação da cor.
-# V (Value): intensidade luminosa.
-#
-# O vermelho possui duas faixas porque a componente H
-# é circular no espaço HSV.
-
-## PRECISA TESTAR NA CÂMERA QUE VAI USAR NO ROBÔ PRA VER SE O INTERVALO DO HSV TÁ CORRETO!!!!!!!!
-
-FAIXAS_HSV = {
-    "VERMELHO": [
-        (np.array([0, 120, 130]), np.array([10, 255, 255])),
-        (np.array([170, 120, 130]), np.array([179, 255, 255])),
-    ],
-    "AMARELO": [
-        (np.array([16, 120, 130]), np.array([35, 255, 255])),
-    ],
-    "VERDE": [
-        (np.array([36, 100, 100]), np.array([85, 255, 255])),
-    ],
-}
-
-# Cores utilizadas para desenhar as bounding boxes.
-# O OpenCV utiliza o formato BGR.
-
-CORES_BGR = {
-    "VERMELHO": (0, 0, 255),
-    "AMARELO": (0, 255, 255),
-    "VERDE": (0, 255, 0),
-}
-
-# ------------------------------------------------------------
-# Parâmetros temporais
-# ------------------------------------------------------------
-
-# Quantidade de frames consecutivos necessários para confirmar cada uma das cores do semáforo.
-#
-# O amarelo exige apenas um frame porque sua duração
-# é relativamente curta.
-#
-# O verde exige três frames para evitar que uma
-# detecção isolada autorize a largada.
-
-FRAMES_VERMELHO = 5
-FRAMES_AMARELO = 1
-FRAMES_VERDE = 3
-
-# Tempo máximo entre duas transições.
-#
-# Se o amarelo ou o verde não forem encontrados
-# dentro desse intervalo, a máquina será reiniciada.
-#
-# Esse valor é experimental.
-TEMPO_MAX_TRANSICAO = 30.0
-
-# ------------------------------------------------------------
-# Parâmetros geométricos
-# ------------------------------------------------------------
-
-# Área mínima dos contornos em pixels quadrados.
-AREA_MINIMA = 150
-
-# Circularidade mínima aceita.
-#
-# C = 4*pi*A/P²
-#
-# Para um círculo perfeito, C = 1.
-CIRCULARIDADE_MINIMA = 0.65
-
-# Relação largura/altura permitida.
-PROPORCAO_MINIMA = 0.70
-PROPORCAO_MAXIMA = 1.40
-
-# Tolerância de deslocamento entre frames.
-#
-# Permite pequenas variações da posição das
-# regiões detectadas pela webcam.
-FATOR_TOLERANCIA_POSICAO = 0.75
+LOGGER = logging.getLogger(__name__)
 
 
-# ============================================================
-# Definindo as funções auxiliares
-# ============================================================
+class LampColor(Enum):
+    RED = "red"
+    YELLOW = "yellow"
+    GREEN = "green"
 
-def detectar_regioes(hsv, cor, area_minima=AREA_MINIMA):
-    '''
-    Função que detecta as cores do semáforo.
 
-    Etapas:
-        1. Segmentação por limiares HSV.
-        2. Abertura e fechamento morfológicos.
-        3. Identificação dos contornos.
-        4. Filtragem por área, circularidade e proporção.
-        5. Armazenamento das regiões candidatas.
+class StartPhase(Enum):
+    WAITING_RED = "waiting_red"
+    WAITING_YELLOW = "waiting_yellow"
+    WAITING_GREEN = "waiting_green"
+    START_AUTHORIZED = "start_authorized"
 
-    Retorno:
-        Lista de regiões ordenadas por área.
-    '''
 
-    # Inicializa uma máscara binária.
-    mascara = np.zeros(
-        hsv.shape[:2],
-        dtype=np.uint8
-    )
+@dataclass(frozen=True)
+class Region:
+    """Lâmpada candidata. `bbox_px` é `(x, y, largura, altura)`; `diameter_px` é a média dos lados (>= 1)."""
+    center_px: tuple[float, float]
+    diameter_px: float
+    bbox_px: tuple[int, int, int, int]
+    area_px2: float
 
-    # Percorre os intervalos HSV da cor desejada.
-    for minimo, maximo in FAIXAS_HSV[cor]:
 
-        mascara_parcial = cv2.inRange(
-            hsv,
-            minimo,
-            maximo
-        )
+type LampDetections = ColorTriplet[tuple[Region, ...]]
 
-        # Combina as máscaras com a operação OR.
-        mascara = cv2.bitwise_or(
-            mascara,
-            mascara_parcial
-        )
+NO_LAMPS: LampDetections = ColorTriplet((), (), ())
 
-    # Elemento estruturante elíptico.
-    # Ajuda a preservar regiões aproximadamente circulares.
-    kernel = cv2.getStructuringElement(
-        cv2.MORPH_ELLIPSE,
-        (5, 5)
-    )
 
-    # Realiza a operação de abertura.
-    # Abertura = erosão seguida de dilatação.
-    # Remove pequenas regiões isoladas.
-    mascara = cv2.morphologyEx(
-        mascara,
-        cv2.MORPH_OPEN,
-        kernel
-    )
+@dataclass(frozen=True)
+class StartLightState:
+    """Resultado de um quadro. `confirmed_frames` conta quadros consecutivos válidos da fase atual."""
+    phase: StartPhase
+    start_authorized: bool
+    selected_region: Region | None
+    confirmed_frames: int
 
-    # Realiza a operação de fechamento.
-    # Fechamento = dilatação seguida de erosão.
-    # Preenche pequenos espaços internos.
-    mascara = cv2.morphologyEx(
-        mascara,
-        cv2.MORPH_CLOSE,
-        kernel
-    )
 
-    # Identifica os contornos externos.
-    contornos, _ = cv2.findContours(
-        mascara,
-        cv2.RETR_EXTERNAL,
-        cv2.CHAIN_APPROX_SIMPLE
-    )
+def _for_color[T](values: ColorTriplet[T], color: LampColor) -> T:
+    match color:
+        case LampColor.RED:
+            return values.red
+        case LampColor.YELLOW:
+            return values.yellow
+        case LampColor.GREEN:
+            return values.green
 
-    regioes = []
 
-    for contorno in contornos:
+def detect_regions(hsv: np.ndarray, color: LampColor, config: TrafficLightConfig) -> list[Region]:
+    """Regiões circulares da cor pedida, da maior para a menor área.
 
-        # Calcula a área do contorno.
-        area = cv2.contourArea(contorno)
-
-        if area < area_minima:
+    Segmenta por faixas HSV, aplica abertura e fechamento morfológicos e filtra os contornos por
+    área, circularidade e proporção largura/altura.
+    """
+    mask = np.zeros(hsv.shape[:2], dtype=np.uint8)
+    for hsv_range in _for_color(config.hsv_ranges, color):
+        mask = cv2.bitwise_or(mask, cv2.inRange(hsv, np.array(hsv_range.low), np.array(hsv_range.high)))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (config.morph_kernel_px, config.morph_kernel_px))
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    min_aspect, max_aspect = config.aspect_ratio
+    regions = []
+    for contour in contours:
+        area = cv2.contourArea(contour)
+        if area < config.min_area_px2:
             continue
-
-        # Calcula o perímetro.
-        perimetro = cv2.arcLength(
-            contorno,
-            True
-        )
-
-        if perimetro <= 0:
+        perimeter = cv2.arcLength(contour, True)
+        if perimeter <= 0:
             continue
-
-        # Calcula a circularidade:
-        #
-        # C = 4*pi*A/P²
-        #
-        # A: área do contorno.
-        # P: perímetro do contorno.
-        circularidade = (
-            4 * np.pi * area / (perimetro ** 2)
-        )
-
-        # Obtém o retângulo delimitador.
-        x, y, w, h = cv2.boundingRect(contorno)
-
-        # Calcula a relação largura/altura.
-        proporcao = w / max(h, 1)
-
-        # Filtra candidatos aproximadamente circulares.
-        if circularidade < CIRCULARIDADE_MINIMA:
+        circularity = 4 * math.pi * area / perimeter ** 2
+        x, y, width, height = cv2.boundingRect(contour)
+        if circularity < config.min_circularity or not min_aspect <= width / height <= max_aspect:
             continue
-
-        # Descarta objetos muito alongados.
-        if not (
-            PROPORCAO_MINIMA
-            <= proporcao
-            <= PROPORCAO_MAXIMA
-        ):
-            continue
-
-        # Calcula o centro geométrico.
-        centro_x = x + w / 2
-        centro_y = y + h / 2
-
-        # Estima o diâmetro da região.
-        diametro = (w + h) / 2
-
-        regioes.append({
-            "cor": cor,
-            "centro": (centro_x, centro_y),
-            "bbox": (x, y, w, h),
-            "area": area,
-            "diametro": diametro,
-            "circularidade": circularidade,
-        })
-
-    # Ordena os candidatos pela área.
-    regioes.sort(
-        key=lambda regiao: regiao["area"],
-        reverse=True
-    )
-
-    return regioes
+        regions.append(Region((x + width / 2, y + height / 2), (width + height) / 2, (x, y, width, height), area))
+    regions.sort(key=lambda region: region.area_px2, reverse=True)
+    return regions
 
 
-def distancia_centros(regiao_1, regiao_2):
-    '''
-    Calcula a distância euclidiana entre os centros
-    de duas regiões detectadas.
-    '''
-
-    x1, y1 = regiao_1["centro"]
-    x2, y2 = regiao_2["centro"]
-
-    return np.sqrt(
-        (x2 - x1) ** 2 +
-        (y2 - y1) ** 2
-    )
+def detect_lamps(bgr: np.ndarray, config: TrafficLightConfig) -> LampDetections:
+    """Regiões candidatas das três cores em um quadro BGR."""
+    require_bgr(bgr)
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return ColorTriplet(*(tuple(detect_regions(hsv, color, config)) for color in LampColor))
 
 
-def encontrar_regiao_proxima(regioes, referencia):
-    '''
-    Procura uma região próxima de uma referência.
+def _center_distance_px(first: Region, second: Region) -> float:
+    return math.hypot(second.center_px[0] - first.center_px[0], second.center_px[1] - first.center_px[1])
 
-    Essa função permite acompanhar a mesma lâmpada
-    em frames consecutivos.
 
-    Retorno:
-        Região mais próxima ou None.
-    '''
+def find_nearby_region(regions, reference: Region, config: TrafficLightConfig) -> Region | None:
+    """Região mais próxima de `reference` com deslocamento e diâmetro compatíveis: acompanha a mesma lâmpada."""
+    tolerance_px = max(config.tracking_min_tolerance_px, config.tracking_tolerance_factor * reference.diameter_px)
+    low_ratio, high_ratio = config.tracking_diameter_ratio
+    candidates = [
+        (distance, region) for region in regions
+        if (distance := _center_distance_px(region, reference)) <= tolerance_px
+        and low_ratio <= region.diameter_px / reference.diameter_px <= high_ratio
+    ]
+    return min(candidates, key=lambda item: item[0])[1] if candidates else None
 
-    if referencia is None:
+
+def find_region_below(regions, reference: Region, config: TrafficLightConfig,
+                      expected_spacing_px: float | None = None) -> Region | None:
+    """Região aproximadamente abaixo de `reference`, a mais compatível em alinhamento e espaçamento.
+
+    Sem `expected_spacing_px` aceita espaçamentos amplos, em diâmetros de `reference`; com ele, exige
+    um espaçamento próximo do observado entre as lâmpadas anteriores.
+    """
+    if expected_spacing_px is not None and expected_spacing_px <= 0:
         return None
-
-    candidatos = []
-
-    for regiao in regioes:
-
-        distancia = distancia_centros(
-            regiao,
-            referencia
-        )
-
-        # Define a tolerância de deslocamento.
-        tolerancia = max(
-            8,
-            FATOR_TOLERANCIA_POSICAO *
-            referencia["diametro"]
-        )
-
-        if distancia > tolerancia:
+    ref_x, ref_y = reference.center_px
+    ref_diameter = reference.diameter_px
+    low_ratio, high_ratio = config.below_diameter_ratio
+    if expected_spacing_px is None:
+        low_px, high_px = (factor * ref_diameter for factor in config.below_spacing_diameters)
+        target_px, error_scale_px = config.below_nominal_spacing_diameters * ref_diameter, ref_diameter
+    else:
+        low_px, high_px = (factor * expected_spacing_px for factor in config.below_expected_distance_ratio)
+        target_px = error_scale_px = expected_spacing_px
+    best_error, best_region = math.inf, None
+    for region in regions:
+        offset_x = abs(region.center_px[0] - ref_x)
+        offset_y = region.center_px[1] - ref_y
+        if offset_y <= 0 or offset_x > max(config.below_min_dx_px, ref_diameter):
             continue
-
-        # Verifica a semelhança dos diâmetros.
-        razao_diametros = (
-            regiao["diametro"] /
-            max(referencia["diametro"], 1)
-        )
-
-        if not 0.6 <= razao_diametros <= 1.6:
+        if not low_ratio <= region.diameter_px / ref_diameter <= high_ratio:
             continue
-
-        candidatos.append(
-            (distancia, regiao)
-        )
-
-    if not candidatos:
-        return None
-
-    # Retorna o candidato mais próximo.
-    return min(
-        candidatos,
-        key=lambda item: item[0]
-    )[1]
-
-
-def candidato_abaixo(regioes, referencia, distancia_esperada=None):
-    '''
-    Procura uma região aproximadamente abaixo de outra.
-
-    Verificações:
-        1. Posição vertical.
-        2. Alinhamento horizontal.
-        3. Semelhança dos diâmetros.
-        4. Espaçamento entre as lâmpadas.
-
-    Retorno:
-        Região mais compatível ou None.
-    '''
-
-    if referencia is None:
-        return None
-
-    x_ref, y_ref = referencia["centro"]
-    diametro_ref = referencia["diametro"]
-
-    candidatos = []
-
-    for regiao in regioes:
-
-        x, y = regiao["centro"]
-        diametro = regiao["diametro"]
-
-        dx = abs(x - x_ref)
-        dy = y - y_ref
-
-        # A próxima lâmpada deve estar abaixo.
-        if dy <= 0:
+        if not low_px <= offset_y <= high_px:
             continue
+        error = offset_x / ref_diameter + abs(offset_y - target_px) / error_scale_px
+        if error < best_error:
+            best_error, best_region = error, region
+    return best_region
 
-        # Limita o desalinhamento horizontal.
-        tolerancia_x = max(
-            15,
-            diametro_ref
-        )
 
-        if dx > tolerancia_x:
-            continue
+class StartLightFsm:
+    """FSM da largada: vermelho, amarelo e verde confirmados em quadros consecutivos e na posição esperada.
 
-        # Exige diâmetros aproximadamente semelhantes.
-        razao = diametro / max(diametro_ref, 1)
+    Com `require_full_sequence`, o verde só autoriza depois de vermelho e amarelo, e a sequência reinicia se
+    uma transição levar mais de `transition_timeout_s`. Sem ele, `confirm_frames.green` quadros verdes
+    consecutivos e estáveis em posição autorizam a partir de qualquer fase. Depois de autorizada, a FSM
+    só volta ao início com `reset`.
+    """
 
-        if not 0.4 <= razao <= 2.5:
-            continue
+    def __init__(self, config: TrafficLightConfig):
+        self._config = config
+        self._phase_entered_s = 0.0
+        self._clear()
 
-        if distancia_esperada is None:
+    def reset(self, now_s: float) -> None:
+        """Descarta referências e contadores e recomeça a observar o semáforo em `now_s`."""
+        self._clear()
+        self._phase_entered_s = now_s
+        LOGGER.info("Detector de semáforo reiniciado; aguardando novo ciclo")
 
-            # Busca inicial com tolerância ampla.
-            if not (
-                0.6 * diametro_ref
-                <= dy
-                <= 6.0 * diametro_ref
-            ):
-                continue
-
-            erro = (
-                dx / max(diametro_ref, 1)
-                + abs(dy - 2.0 * diametro_ref)
-                / max(diametro_ref, 1)
-            )
-
+    def update(self, detections: LampDetections, now_s: float) -> StartLightState:
+        """Avança a FSM com as regiões de um quadro, observadas no instante `now_s` (s)."""
+        if self._authorized:
+            return self._state()
+        self._selected = None
+        if self._config.require_full_sequence:
+            self._update_full_sequence(detections, now_s)
         else:
-
-            # Utiliza a distância observada
-            # entre vermelho e amarelo.
-            if distancia_esperada <= 0:
-                continue
-
-            if not (
-                0.5 * distancia_esperada
-                <= dy
-                <= 1.5 * distancia_esperada
-            ):
-                continue
-
-            erro = (
-                dx / max(diametro_ref, 1)
-                + abs(dy - distancia_esperada)
-                / distancia_esperada
-            )
-
-        candidatos.append(
-            (erro, regiao)
-        )
-
-    if not candidatos:
-        return None
-
-    # Retorna o candidato com menor erro geométrico.
-    return min(
-        candidatos,
-        key=lambda item: item[0]
-    )[1]
-
-
-# ============================================================
-# Definição das classes
-# ============================================================
-
-class ControleLargada:
-    '''
-    Classe que controla a partida do Robô.
-
-    Implementa uma máquina de estados finitos:
-
-        AGUARDANDO_VERMELHO
-                |
-                v
-        AGUARDANDO_AMARELO
-                |
-                v
-        AGUARDANDO_VERDE
-                |
-                v
-        LARGADA_AUTORIZADA
-
-    A validação utiliza:
-        - Cor detectada.
-        - Posição da região.
-        - Geometria aproximada.
-        - Confirmação temporal.
-
-    A autorização é apenas lógica.
-    Nenhum motor é acionado nesta versão.
-    '''
-
-    def __init__(self):
-        self.resetar()
-
-    def resetar(self):
-        '''
-        Reinicia completamente a máquina de estados.
-
-        Todas as referências espaciais e temporais
-        da sequência anterior são eliminadas.
-
-        Após pressionar R, o sistema deve observar
-        novamente a sequência desde o vermelho.
-        '''
-
-        # Estado inicial da máquina.
-        self.estado = "AGUARDANDO_VERMELHO"
-
-        # Contador de frames válidos.
-        self.contador = 0
-
-        # Referências espaciais das lâmpadas.
-        self.vermelho = None
-        self.amarelo = None
-        self.verde = None
-
-        # Região selecionada no frame atual.
-        self.regiao_atual = None
-
-        # Autorização de largada.
-        self.largada_autorizada = False
-
-        # Instante em que o verde foi confirmado.
-        self.inicio_verde = None
-
-        # Controle de timeout e mensagens.
-        self.ultimo_instante = time.monotonic()
-        self.ultimo_diagnostico = 0.0
-
-        print("[INFO] Detector reiniciado.")
-        print("[INFO] Aguardando novo ciclo do semaforo.")
-
-    def diagnostico(self, mensagem):
-        '''
-        Exibe mensagens de diagnóstico com um
-        intervalo mínimo de um segundo.
-
-        Evita imprimir informações a cada frame.
-        '''
-
-        agora = time.monotonic()
-
-        if agora - self.ultimo_diagnostico >= 1.0:
-
-            print("[DEBUG]", mensagem)
-
-            self.ultimo_diagnostico = agora
-
-    def atualizar(self, deteccoes):
-        '''
-        Atualiza a máquina de estados a cada frame.
-
-        As regiões detectadas são analisadas
-        considerando a sequência do semáforo.
-
-        A presença de outras regiões coloridas
-        fora da posição esperada não impede
-        automaticamente a transição.
-        '''
-
-        if self.largada_autorizada:
-            return
-
-        agora = time.monotonic()
-        self.regiao_atual = None
-
-        vermelhos = deteccoes["VERMELHO"]
-        amarelos = deteccoes["AMARELO"]
-        verdes = deteccoes["VERDE"]
-
-        # ----------------------------------------------------
-        # Controle do tempo máximo entre transições
-        # ----------------------------------------------------
-
-        # O timeout não é aplicado enquanto o sistema
-        # está procurando o primeiro vermelho.
-        if self.estado != "AGUARDANDO_VERMELHO":
-
-            intervalo = agora - self.ultimo_instante
-
-            if intervalo > TEMPO_MAX_TRANSICAO:
-
-                print("[AVISO] Tempo maximo excedido.")
-                self.resetar()
-                return
-
-        # ----------------------------------------------------
-        # ESTADO 1: AGUARDANDO VERMELHO
-        # ----------------------------------------------------
-
-        if self.estado == "AGUARDANDO_VERMELHO":
-
-            # Se ainda não existe uma referência espacial,
-            # seleciona o maior candidato vermelho.
-            if self.vermelho is None:
-
-                candidato = (
-                    vermelhos[0]
-                    if vermelhos else None
-                )
-
-            else:
-
-                # Verifica se a região permanece
-                # aproximadamente na mesma posição.
-                candidato = encontrar_regiao_proxima(
-                    vermelhos,
-                    self.vermelho
-                )
-
-            if candidato is not None:
-
-                self.vermelho = candidato
-                self.regiao_atual = candidato
-                self.contador += 1
-
-            else:
-
-                # A detecção precisa ser consecutiva.
-                self.contador = 0
-                self.vermelho = None
-
-            if self.contador >= FRAMES_VERMELHO:
-
-                print("[INFO] VERMELHO CONFIRMADO")
-                print("[INFO] Aguardando amarelo...")
-
-                self.estado = "AGUARDANDO_AMARELO"
-                self.contador = 0
-                self.ultimo_instante = agora
-
-        # ----------------------------------------------------
-        # ESTADO 2: AGUARDANDO AMARELO
-        # ----------------------------------------------------
-
-        elif self.estado == "AGUARDANDO_AMARELO":
-
-            # Procura uma região amarela abaixo
-            # da referência vermelha.
-            candidato = candidato_abaixo(
-                amarelos,
-                self.vermelho
-            )
-
-            if candidato is not None:
-
-                self.amarelo = candidato
-                self.regiao_atual = candidato
-                self.contador += 1
-
-            else:
-
-                self.contador = 0
-
-                # Mensagem de diagnóstico caso o amarelo
-                # exista na imagem, mas seja rejeitado.
-                if amarelos:
-
-                    self.diagnostico(
-                        "Amarelo encontrado, mas fora "
-                        "da geometria esperada."
-                    )
-
-            if self.contador >= FRAMES_AMARELO:
-
-                print("[INFO] AMARELO CONFIRMADO")
-                print("[INFO] Aguardando verde...")
-
-                self.estado = "AGUARDANDO_VERDE"
-                self.contador = 0
-                self.ultimo_instante = agora
-
-        # ----------------------------------------------------
-        # ESTADO 3: AGUARDANDO VERDE
-        # ----------------------------------------------------
-
-        elif self.estado == "AGUARDANDO_VERDE":
-
-            # Calcula o espaçamento vertical entre
-            # as posições vermelha e amarela.
-            distancia = (
-                self.amarelo["centro"][1]
-                - self.vermelho["centro"][1]
-            )
-
-            # Procura o verde abaixo da posição
-            # anteriormente ocupada pelo amarelo.
-            candidato = candidato_abaixo(
-                verdes,
-                self.amarelo,
-                distancia_esperada=distancia
-            )
-
-            if candidato is not None:
-
-                # Verifica se o verde permanece
-                # aproximadamente na mesma posição
-                # durante os frames consecutivos.
-                if self.verde is not None:
-
-                    estavel = encontrar_regiao_proxima(
-                        [candidato],
-                        self.verde
-                    )
-
-                    if estavel is None:
-
-                        # Reinicia a confirmação temporal
-                        # quando a posição muda muito.
-                        self.contador = 0
-
-                self.verde = candidato
-                self.regiao_atual = candidato
-                self.contador += 1
-
-            else:
-
-                self.contador = 0
-                self.verde = None
-
-                if verdes:
-
-                    self.diagnostico(
-                        "Verde encontrado, mas fora "
-                        "da geometria esperada."
-                    )
-
-            if self.contador >= FRAMES_VERDE:
-
-                self.largada_autorizada = True
-                self.estado = "LARGADA_AUTORIZADA"
-
-                # Registra o instante de confirmação.
-                self.inicio_verde = time.monotonic()
-
-                print("=" * 45)
-                print("[INFO] VERDE CONFIRMADO!")
-                print("[INFO] LARGADA AUTORIZADA!")
-                print("=" * 45)
-
-        # ----------------------------------------------------
-        # Diagnóstico periódico da máquina de estados
-        # ----------------------------------------------------
-
-        # Mostra a situação atual aproximadamente
-        # uma vez por segundo.
-        self.diagnostico(
-            f"Estado: {self.estado} | "
-            f"Vermelhos: {len(vermelhos)} | "
-            f"Amarelos: {len(amarelos)} | "
-            f"Verdes: {len(verdes)} | "
-            f"Contador: {self.contador}"
-        )
-
-
-# ============================================================
-# Programa principal
-# ============================================================
-
-def main():
-
-    # Define os argumentos de execução.
-    parser = argparse.ArgumentParser(
-        description="Detector de semaforo - RoboCar Race 2026"
-    )
-
-    parser.add_argument(
-        "--camera-index",
-        type=int,
-        default=0,
-        help="Indice da webcam USB"
-    )
-
-    parser.add_argument(
-        "--area-minima",
-        type=int,
-        default=AREA_MINIMA,
-        help="Area minima dos contornos em pixels quadrados"
-    )
-
-    args = parser.parse_args()
-
-    if args.area_minima <= 0:
-        parser.error("--area-minima deve ser maior que zero.")
-
-    # Inicializa a webcam USB.
-    cap = cv2.VideoCapture(args.camera_index)
-
-    if not cap.isOpened():
-
-        print("[ERRO] Nao foi possivel abrir a webcam.")
-        return
-
-    # Configura a resolução desejada.
-    # A resolução real depende da webcam.
-    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
-    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
-
-    # Instancia a máquina de estados.
-    controle = ControleLargada()
-
-    # Variáveis para calcular o FPS.
-    instante_anterior = time.monotonic()
-    fps_filtrado = 0.0
-
-    print("[INFO] Webcam iniciada.")
-    print("[INFO] Pressione R para reiniciar.")
-    print("[INFO] Pressione Q para sair.")
-
-    while True:
-
-        # Captura um frame da webcam.
-        ret, frame = cap.read()
-
-        if not ret:
-
-            print("[ERRO] Falha ao capturar imagem.")
-            break
-
-        # ----------------------------------------------------
-        # Estimativa do FPS
-        # ----------------------------------------------------
-
-        instante_atual = time.monotonic()
-
-        intervalo = instante_atual - instante_anterior
-
-        instante_anterior = instante_atual
-
-        if intervalo > 0:
-
-            fps_instantaneo = 1.0 / intervalo
-
-            # Suavização exponencial do FPS.
-            if fps_filtrado == 0:
-
-                fps_filtrado = fps_instantaneo
-
-            else:
-
-                fps_filtrado = (
-                    0.9 * fps_filtrado
-                    + 0.1 * fps_instantaneo
-                )
-
-        # ----------------------------------------------------
-        # Conversão para HSV
-        # ----------------------------------------------------
-
-        # Converte as cores para HSV.
-        hsv = cv2.cvtColor(
-            frame,
-            cv2.COLOR_BGR2HSV
-        )
-
-        # ----------------------------------------------------
-        # Detecção das regiões coloridas
-        # ----------------------------------------------------
-
-        deteccoes = {}
-
-        for cor in FAIXAS_HSV:
-
-            regioes = detectar_regioes(
-                hsv,
-                cor,
-                area_minima=args.area_minima
-            )
-
-            deteccoes[cor] = regioes
-
-        # Atualiza a máquina de estados.
-        controle.atualizar(deteccoes)
-
-        # ----------------------------------------------------
-        # Visualização das regiões
-        # ----------------------------------------------------
-
-        # Desenha as bounding boxes dos candidatos
-        # encontrados após os filtros HSV e geométricos.
-        for cor, regioes in deteccoes.items():
-
-            for regiao in regioes:
-
-                x, y, w, h = regiao["bbox"]
-
-                cv2.rectangle(
-                    frame,
-                    (x, y),
-                    (x + w, y + h),
-                    CORES_BGR[cor],
-                    1
-                )
-
-        # Destaca em branco a região selecionada
-        # pela máquina de estados.
-        if controle.regiao_atual is not None:
-
-            x, y, w, h = controle.regiao_atual["bbox"]
-
-            cv2.rectangle(
-                frame,
-                (x, y),
-                (x + w, y + h),
-                (255, 255, 255),
-                3
-            )
-
-        # ----------------------------------------------------
-        # Barra de status
-        # ----------------------------------------------------
-
-        cv2.rectangle(
-            frame,
-            (0, 0),
-            (frame.shape[1], 100),
-            (30, 30, 30),
-            -1
-        )
-
-        cv2.putText(
-            frame,
-            controle.estado,
-            (12, 26),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.58,
-            (255, 255, 255),
-            2
-        )
-
-        # Define o número de frames necessário
-        # para o estado atual.
-        if controle.estado == "AGUARDANDO_VERMELHO":
-
-            frames_necessarios = FRAMES_VERMELHO
-
-        elif controle.estado == "AGUARDANDO_AMARELO":
-
-            frames_necessarios = FRAMES_AMARELO
-
-        elif controle.estado == "AGUARDANDO_VERDE":
-
-            frames_necessarios = FRAMES_VERDE
-
+            self._update_green_only(detections.green)
+        LOGGER.debug("fase=%s vermelhos=%d amarelos=%d verdes=%d contador=%d", self._phase.name,
+                     len(detections.red), len(detections.yellow), len(detections.green), self._count)
+        return self._state()
+
+    def _update_full_sequence(self, detections: LampDetections, now_s: float) -> None:
+        timed_out = now_s - self._phase_entered_s > self._config.transition_timeout_s
+        if self._phase is StartPhase.WAITING_RED:
+            self._update_red(detections.red, now_s)
+        elif timed_out:
+            LOGGER.warning("Tempo máximo entre transições excedido (%.1f s)", self._config.transition_timeout_s)
+            self.reset(now_s)
+        elif self._phase is StartPhase.WAITING_YELLOW:
+            self._update_yellow(detections.yellow, now_s)
         else:
+            self._update_green(detections.green)
 
-            frames_necessarios = 0
+    def _clear(self) -> None:
+        self._phase = StartPhase.WAITING_RED if self._config.require_full_sequence else StartPhase.WAITING_GREEN
+        self._count = 0
+        self._red: Region | None = None
+        self._yellow: Region | None = None
+        self._green: Region | None = None
+        self._selected: Region | None = None
+        self._authorized = False
 
-        # Exibe o contador temporal.
-        texto_contador = (
-            f"Confirmacao: {controle.contador}/"
-            f"{frames_necessarios}"
-        )
+    def _state(self) -> StartLightState:
+        return StartLightState(self._phase, self._authorized, self._selected, self._count)
 
-        cv2.putText(
-            frame,
-            texto_contador,
-            (12, 50),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.45,
-            (200, 200, 200),
-            1
-        )
+    def _advance(self, phase: StartPhase, now_s: float) -> None:
+        self._phase = phase
+        self._count = 0
+        self._phase_entered_s = now_s
 
-        # Exibe o FPS estimado.
-        cv2.putText(
-            frame,
-            f"FPS: {fps_filtrado:.1f}",
-            (frame.shape[1] - 120, 50),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.45,
-            (200, 200, 200),
-            1
-        )
+    def _authorize(self) -> None:
+        self._authorized = True
+        self._phase = StartPhase.START_AUTHORIZED
+        LOGGER.info("Verde confirmado: largada autorizada")
 
-        # Mensagem de autorização.
-        if controle.largada_autorizada:
-
-            mensagem = "LARGADA AUTORIZADA!"
-            cor_mensagem = (0, 255, 0)
-
+    def _update_red(self, reds: tuple[Region, ...], now_s: float) -> None:
+        if self._red is None:
+            candidate = reds[0] if reds else None
         else:
+            candidate = find_nearby_region(reds, self._red, self._config)
+        if candidate is None:
+            self._count = 0
+            self._red = None
+        else:
+            self._red = self._selected = candidate
+            self._count += 1
+        if self._count >= self._config.confirm_frames.red:
+            LOGGER.info("Vermelho confirmado; aguardando amarelo")
+            self._advance(StartPhase.WAITING_YELLOW, now_s)
 
-            mensagem = "MOTORES BLOQUEADOS"
-            cor_mensagem = (0, 0, 255)
+    def _update_yellow(self, yellows: tuple[Region, ...], now_s: float) -> None:
+        candidate = find_region_below(yellows, self._red, self._config)
+        if candidate is None:
+            self._count = 0
+            if yellows:
+                LOGGER.debug("Amarelo encontrado, mas fora da geometria esperada")
+        else:
+            self._yellow = self._selected = candidate
+            self._count += 1
+        if self._count >= self._config.confirm_frames.yellow:
+            LOGGER.info("Amarelo confirmado; aguardando verde")
+            self._advance(StartPhase.WAITING_GREEN, now_s)
 
-        cv2.putText(
-            frame,
-            mensagem,
-            (12, 76),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            cor_mensagem,
-            2
-        )
+    def _update_green(self, greens: tuple[Region, ...]) -> None:
+        spacing_px = self._yellow.center_px[1] - self._red.center_px[1]
+        candidate = find_region_below(greens, self._yellow, self._config, expected_spacing_px=spacing_px)
+        if candidate is None:
+            self._count = 0
+            self._green = None
+            if greens:
+                LOGGER.debug("Verde encontrado, mas fora da geometria esperada")
+        else:
+            if self._green is not None and find_nearby_region([candidate], self._green, self._config) is None:
+                self._count = 0
+            self._green = self._selected = candidate
+            self._count += 1
+        if self._count >= self._config.confirm_frames.green:
+            self._authorize()
 
-        # Exibe a imagem.
-        cv2.imshow(
-            "RoboCar - Detector de Semaforo",
-            frame
-        )
-
-        # ----------------------------------------------------
-        # Comandos do teclado
-        # ----------------------------------------------------
-
-        tecla = cv2.waitKey(1) & 0xFF
-
-        if tecla == ord("q"):
-            break
-
-        elif tecla == ord("r"):
-
-            controle.resetar()
-
-    # Libera a webcam.
-    cap.release()
-
-    # Fecha todas as janelas.
-    cv2.destroyAllWindows()
+    def _update_green_only(self, greens: tuple[Region, ...]) -> None:
+        tracked = find_nearby_region(greens, self._green, self._config) if self._green is not None else None
+        if tracked is not None:
+            self._count += 1
+        else:
+            tracked = greens[0] if greens else None
+            self._count = 1 if tracked is not None else 0
+        self._green = self._selected = tracked
+        if self._count >= self._config.confirm_frames.green:
+            self._authorize()
 
 
-if __name__ == "__main__":
-    main()
+class TrafficLightDetector:
+    """Quadro BGR para estado da largada: detecta as três cores e alimenta a `StartLightFsm`."""
+
+    def __init__(self, config: TrafficLightConfig):
+        self._config = config
+        self._fsm = StartLightFsm(config)
+        self._last_lamps: LampDetections = NO_LAMPS
+
+    @property
+    def last_lamps(self) -> LampDetections:
+        """Candidatas do último quadro processado, para visualização."""
+        return self._last_lamps
+
+    def reset(self, now_s: float) -> None:
+        self._fsm.reset(now_s)
+
+    def update(self, bgr: np.ndarray, now_s: float) -> StartLightState:
+        """Processa um quadro BGR `uint8` observado em `now_s` (s)."""
+        self._last_lamps = detect_lamps(bgr, self._config)
+        return self._fsm.update(self._last_lamps, now_s)

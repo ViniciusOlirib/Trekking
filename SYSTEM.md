@@ -4,58 +4,92 @@ A visual, plain-language guide to how the system works today, written for the hu
 
 ## 1. Snapshot
 
-- **Does today:** Lê placas em uma imagem e confirma a sequência do semáforo de largada, com testes offline. Não há laço de missão nem ponte com o carro ou com o simulador: cada peça roda sozinha.
-- **Milestone:** M1, projeto consolidado em `robocar/`, concluído. Aguarda confirmação do humano.
+- **Does today:** Offline, o navegador guia o carro de esquina em esquina. Cada comando vira bytes do protocolo I2C, com CRC e watchdog, que um ESP32 simulado recebe. Os ticks dos encoders voltam pela odometria e fecham a malha. Semáforo e placas funcionam sozinhos, em testes. Nenhuma máquina de estados liga as peças, e nada fala com o carro real.
+- **Milestone:** M2, contrato e backends, concluído. Aguarda confirmação do humano.
 
 ## 2. System map
 
-Mostra o que existe em `robocar/` hoje e como as peças se ligam. Peças sem seta não conversam entre si.
+Mostra o que existe em `robocar/` hoje. Peças sem seta não conversam entre si: câmera, placas e semáforo ainda não alimentam o navegador (`L-002`).
 
 ```mermaid
 flowchart LR
-  subgraph robocar["robocar/ (projeto ativo)"]
-    signs["Leitor de placas"]
+  cfg[("config/*.json")]
+  subgraph perc["Percepção"]
+    cam["Câmera"]
+    sg["Leitor de placas"]
     tl["Semáforo de largada"]
-    nav["Navegador de esquinas"]
-    cfg[("Configurações JSON")]
-    models[("Pesos e manifesto")]
-    sim["Simulação Gazebo"]
-    fw["Firmware ESP32"]
   end
-  quarentena[("Quarentena _para_revisar_excluir/")]
-  signs -->|"lê limiares de"| cfg
-  signs -->|"carrega pesos de"| models
-  nav -->|"lê grafo de"| cfg
-  quarentena -.->|"guarda originais de"| nav
-  quarentena -.->|"guarda originais de"| sim
+  subgraph ctrl["Controle e estimativa"]
+    nav["Navegador de esquinas"]
+    odo["Odometria"]
+    kin["Cinemática"]
+  end
+  subgraph ponte["Ponte com o carro"]
+    be["Backend I2C"]
+    mock["ESP32 simulado"]
+  end
+  real["ESP32 real (não ligado)"]
+  cfg -.->|"lê limites de"| nav
+  nav -->|"envia comando a"| be
+  be <-->|"troca bytes com"| mock
+  be -->|"entrega ticks a"| odo
+  odo -->|"envia pose a"| nav
+  kin -.->|"converte com"| be
+  kin -.->|"converte com"| odo
+  be -.->|"I2C, sem teste em hardware"| real
 ```
 
 ## 3. Key flows
 
-Os dois fluxos abaixo funcionam hoje. Nenhum deles comanda o carro.
+Os três fluxos rodam hoje, offline. Nenhum deles comanda o carro real.
 
-### 3.1 Leitura de placa e semáforo de largada
+### 3.1 Malha fechada a 50 Hz
 
-**Leitura de uma placa pela CLI de placas.** Entrada: uma imagem. Saída: uma linha JSON por quadro.
+Um ciclo a cada 20 ms. Os passos são os do teste de malha fechada, com relógio simulado.
 
 ```mermaid
 sequenceDiagram
-  participant P as Pessoa
-  participant C as CLI de placas
-  participant R as Runtime de placas
-  participant D as Detector de placas
-  P->>C: imagem e dispositivo cpu
-  C->>R: carrega pesos
-  Note over R: SHA-256 confere com o manifesto
-  C->>D: detect(imagem)
-  D->>R: infer(imagem inteira)
-  R-->>D: caixas, classes e scores
-  Note over D: filtra por região, limiar e rotas conflitantes
-  D-->>C: rota da placa ou motivo
-  C-->>P: linha JSON
+  participant N as Navegador
+  participant B as Backend I2C
+  participant E as ESP32 simulado
+  participant O as Odometria
+  loop a cada 20 ms
+    O-->>N: pose atual
+    N->>B: comando de velocidade e esterço
+    B->>E: comando de 11 bytes
+    Note over E: aplica o comando e avança 20 ms
+    B->>E: lê status de 13 bytes
+    E-->>B: seq, flags e ticks dos encoders
+    B->>O: ticks dos encoders
+  end
 ```
 
-**Semáforo de largada.** Entrada: quadros da câmera. Saída: largada autorizada ou não. As lâmpadas aparecem nesta ordem, uma abaixo da outra.
+O comando sai limitado aos limites do veículo, e o backend recusa valores fora deles como última barreira. Não há laço de tempo real ainda: só o teste roda os 50 Hz.
+
+### 3.2 Troca I2C com CRC e watchdog
+
+```mermaid
+sequenceDiagram
+  participant B as Backend I2C
+  participant E as ESP32 simulado
+  B->>E: comando de 11 bytes, com registrador e CRC
+  alt CRC confere
+    E->>E: guarda o comando e reinicia o watchdog
+  else CRC errado
+    E->>E: marca erro de CRC e ignora o comando
+  end
+  B->>E: registrador de status
+  E-->>B: status de 13 bytes, com CRC
+  alt CRC errado 3 vezes seguidas, ou seq parado por mais de 0,25 s
+    B->>B: perda de enlace
+  end
+```
+
+O CRC cobre também o byte do registrador, então um byte deslocado falha como erro de CRC. No carro, sem comando válido por 0,25 s, o ESP32 para os motores e acende a flag de watchdog. O backend só informa a perda de enlace. Quem reage é a máquina de estados (`L-002`).
+
+### 3.3 Semáforo de largada
+
+Entrada: quadros da câmera, pela CLI de webcam. Saída: largada autorizada ou não. As lâmpadas aparecem nesta ordem, uma abaixo da outra.
 
 ```mermaid
 stateDiagram-v2
@@ -70,29 +104,35 @@ stateDiagram-v2
   autorizada --> [*]
 ```
 
-Se passar mais de 30 s entre duas etapas, ou se a tecla R for pressionada no teste, a sequência recomeça do vermelho.
+Se passar mais de 30 s entre duas etapas, ou se a tecla R for pressionada, a sequência recomeça do vermelho. Verde sozinho não autoriza.
 
 ## 4. Parts at a glance
 
+O contrato de bytes com o carro está em `PROJECT.md` 6.1.
+
 | Part | What it does | Where it lives |
 |---|---|---|
-| Leitor de placas | Lê a placa de uma imagem com detector e classificador (6 classes), com limiar e região | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
-| Semáforo de largada | Confirma vermelho, amarelo e verde nesta ordem, por contagem de quadros | `robocar/src/robocar/traffic_light.py` |
-| Navegador de esquinas | Grafo da arena e guiamento até a próxima esquina, sem teste próprio | `robocar/src/robocar/navigation.py` |
-| Configurações | Limiares, grafo e geometria do carro em JSON | `robocar/config/` |
-| Simulação Gazebo | Arena 13 × 9 m e modelo Ackermann; compila e valida, não roda | `robocar/sim/` |
-| Firmware ESP32 | Referência do contrato com o carro; ainda não fala o protocolo | `robocar/firmware/trekking-firmware-ESP32/` (repositório próprio) |
-| Testes | 29 testes offline, sem câmera, serial ou I2C | `robocar/tests/` |
-| Quarentena | Código antigo ou legado, sem uso; originais preservados | `_para_revisar_excluir/` |
+| Configurações | Carrega e valida os JSON de `config/`. Recusa chave ausente, desconhecida ou `null` | `robocar/src/robocar/settings.py`, `robocar/config/` |
+| Codec da ponte | Monta e lê os pacotes de 11 e 13 bytes com CRC-8. Única implementação do formato | `robocar/src/robocar/bridge/protocol.py` |
+| Backend I2C | Envia comandos, lê status e detecta perda de enlace. Único módulo que importa `smbus2` | `robocar/src/robocar/bridge/backend.py`, `bridge/esp32_i2c.py` |
+| ESP32 simulado | Dispositivo em bytes, com watchdog e ticks de encoder. Usa o mesmo backend I2C | `robocar/src/robocar/bridge/mock_esp32.py` |
+| Cinemática | Converte velocidade e esterço nas rodas traseiras, com a convenção de sinais do projeto | `robocar/src/robocar/kinematics.py` |
+| Odometria | Integra os ticks dos encoders em pose (x, y, yaw) | `robocar/src/robocar/odometry.py` |
+| Câmera | Entrega quadros de cor e profundidade. RealSense ainda não validada em hardware | `robocar/src/robocar/camera/` |
+| Semáforo de largada | Confirma vermelho, amarelo e verde em ordem. A interface de webcam é separada | `robocar/src/robocar/traffic_light.py`, `traffic_light_cli.py` |
+| Leitor de placas | Detecta a placa em uma imagem e devolve uma rota tipada (`Route`) | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
+| Navegador de esquinas | Guia até a próxima esquina e produz velocidade e esterço | `robocar/src/robocar/navigation.py`, `robocar/config/navigation.json` |
+| Simulação Gazebo | Arena 13 × 9 m e modelo Ackermann. Compila e valida, não roda | `robocar/sim/` |
+| Firmware ESP32 | Referência do contrato. Ainda não fala o protocolo | `robocar/firmware/trekking-firmware-ESP32/` (repositório próprio) |
+| Testes | 187 testes offline, sem câmera, serial ou I2C | `robocar/tests/` |
+| Quarentena | Código antigo, sem uso. Originais preservados | `_para_revisar_excluir/` |
 
 ## 5. Not real yet
 
-- **Ponte com o carro.** Não existem codec I2C, backends nem odometria. Nada fala com o ESP32 nem com o simulador. `L-001`
-- **Máquina de estados da missão.** Não existe. Semáforo e placas não se encadeiam. `L-002`
-- **Missão offline ponta a ponta.** Não há simulador cinemático nem ponto de entrada da missão. `L-003`
-- **Firmware.** Não recebe nem envia o contrato e não tem servo de direção. Editar exige aprovação. `L-004`
+- **Máquina de estados da missão.** Não existe. Nada encadeia semáforo, placas e navegador. Ela também decide o que fazer quando o navegador para numa esquina, quando o enlace cai e quando o carro sinaliza watchdog ou parada de emergência. `L-002`
+- **Missão offline ponta a ponta.** Não há simulador cinemático, ponto de entrada da missão nem checklist de pista. A RealSense só será validada no carro. `L-003`
+- **Firmware.** Não implementa o contrato: não tem protocolo, watchdog, modo de Ackermann nem servo de direção, e os encoders ainda são `float`. Editar exige aprovação. `L-004`
 - **Gazebo.** Não há backend, câmera no modelo, nem semáforo e placas na arena. `L-005`
-- **Raio da roda no modelo.** O modelo usa 0,033 m; a configuração usa 0,0325 m. `L-006`
-- **Semáforo e navegador.** Limiares fixos no código, mensagens de diagnóstico no console, saída sem unidade. `L-001`
-- **Configuração do carro.** `vehicle.json` tem campos `null` que nada lê ainda. `L-001`
-- **Precisão das placas na pista.** Não foi medida. Sem ID em `LATER.md` ainda.
+- **Raio da roda no modelo.** O modelo usa 0,033 m. A configuração usa 0,0325 m. `L-006`
+- **Carro real.** `config/vehicle.json` tem três valores `null` (velocidade máxima, velocidade máxima da roda e ticks por volta). Até o humano preenchê-los, o backend real não sobe. Os testes usam valores de fixture.
+- **Precisão das placas e do semáforo.** Não foi medida com a câmera do carro. `L-009`
