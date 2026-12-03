@@ -1,0 +1,49 @@
+{
+  "origin_x": 3.5,
+  "origin_y": 4.0,
+  "origin_yaw": 3.14159265,
+  "goal_tolerance_m": 0.18,
+  "corner_turn_radius_m": 0.28,
+  "corner_slowdown_radius_m": 0.8,
+  "dwell_time_s": 0.0,
+  "loop": false,
+  "max_throttle": 0.25,
+  "corner_throttle": 0.16,
+  "waypoints": [
+    {
+      "name": "esquina_1_norte_central",
+      "x": -1.0,
+      "y": 4.0
+    },
+    {
+      "name": "esquina_2_fatec_nw",
+      "x": -1.0,
+      "y": 1.1
+    },
+    {
+      "name": "esquina_3_leste_norte",
+      "x": 6.0,
+      "y": 1.1
+    },
+    {
+      "name": "esquina_4_leste_sul",
+      "x": 6.0,
+      "y": -1.1
+    },
+    {
+      "name": "esquina_5_oeste_sul",
+      "x": -6.0,
+      "y": -1.1
+    },
+    {
+      "name": "esquina_6_noroeste",
+      "x": -6.0,
+      "y": 4.0
+    },
+    {
+      "name": "largada_chegada",
+      "x": 3.5,
+      "y": 4.0
+    }
+  ]
+}

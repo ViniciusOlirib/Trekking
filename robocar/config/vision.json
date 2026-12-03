@@ -1,0 +1,36 @@
+{
+  "image_size": [
+    640,
+    480
+  ],
+  "light_roi": null,
+  "sign_roi": [
+    0.5,
+    0,
+    1,
+    0.75
+  ],
+  "lane_src_pixels": null,
+  "warp_size": [
+    320,
+    240
+  ],
+  "lane_boundaries_px": [
+    80,
+    240
+  ],
+  "lane_search_px": 30,
+  "lane_min_rows": 8,
+  "lane_look_row": 100,
+  "meters_per_pixel": null,
+  "rear_axle_pixel": null,
+  "white_min": 175,
+  "sign_score": 0.8,
+  "light_min_area": 25,
+  "sign_detector": {
+    "backend": "trained",
+    "manifest": "models/signs/manifest.json",
+    "device": "auto",
+    "confidence": 0.4
+  }
+}

@@ -11,3 +11,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - <Revisions and blocks, each with its cause in a few words, or `Closed on the first revision.`>
 - <Milestone completed, amendments applied, `LATER.md` IDs resolved.>
 ```
+
+## Cycle 1, Consolidação em robocar/ e quarentena (2026-12-03)
+
+- Projeto ativo reunido em `robocar/`: leitor de placas e semáforo testados offline, simulação Gazebo compila; `Trekking/` foi para a quarentena sem perda (6224 arquivos).
+- Revisões 2 e 3 vieram das respostas do humano (Gazebo entra no escopo; `sim/` copiado e torch só em CPU). Revisão 4 fez rework do `torchvision` CUDA baixado do PyPI.
+- M1 concluído, aguarda confirmação do humano. Emenda da seção 8 do `PROJECT.md` (testes no `.venv`) aplicada.
