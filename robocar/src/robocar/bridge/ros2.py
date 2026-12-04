@@ -8,6 +8,7 @@ do simulador) e ao `ros2` (relógio real, `hardware_interface` da equipe). O com
 O enlace é julgado só pela chegada das mensagens e pelo avanço de `header.stamp`; a mudança de pose nunca conta,
 porque um carro parado continua publicando o `/odom`.
 """
+import logging
 import math
 import threading
 import time
@@ -26,6 +27,9 @@ IMAGE_BUFFER_SIZE = 10
 NS_PER_S = 1e-9
 CMD_VEL_FRAME_ID = "base_link"
 GAZEBO_ONLY = "só no modo gazebo"
+DIAG_PERIOD_S = 1.0
+READY_ODOM_COUNT = 3
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -168,12 +172,104 @@ class ImageBuffer:
         return None
 
 
+class TransportState:
+    """Último valor de cada tópico e a prontidão da largada, sem ROS: o `RclpyTransport` só converte mensagens.
+
+    `sim` liga o relógio `/clock` (gazebo); sem ele o relógio do modo é `real_clock` (ros2, `time.monotonic`).
+    Um `/odom` que chega antes do primeiro `/clock` não tem hora no relógio do modo (`now_s` ainda é 0) e é
+    descartado: se fosse guardado com `received_s = 0`, o primeiro `/clock` (que pula direto para a hora do
+    simulador) o faria parecer parado há `now_s` segundos e a primeira leitura do `Ros2Backend` levantaria
+    `LinkLostError` (L-023). A largada só vale com `READY_ODOM_COUNT` `/odom` recebidos depois do `/clock`.
+    """
+
+    def __init__(self, sim: bool, real_clock: Callable[[], float] = time.monotonic):
+        self.cond = threading.Condition()
+        self._sim = sim
+        self._real_clock = real_clock
+        self._now_s = 0.0
+        self._clock_seen = False
+        self._odom: OdomReading | None = None
+        self._odom_fresh = 0
+        self._odom_dropped = 0
+        self.images = ImageBuffer()
+        self._counts = {"clock": 0, "odom": 0, "color": 0, "depth": 0}
+        self._diag_real_s = real_clock()
+
+    def on_clock(self, now_s: float) -> None:
+        with self.cond:
+            self._count("clock")
+            self._now_s = now_s
+            self._clock_seen = True
+            self.cond.notify_all()
+
+    def on_odom(self, sample: OdomSample) -> None:
+        received_real_s = self._real_clock()
+        with self.cond:
+            self._count("odom")
+            if self._sim and not self._clock_seen:
+                self._odom_dropped += 1
+                return
+            received_s = self._now_s if self._sim else received_real_s
+            self._odom = OdomReading(sample, received_s, received_real_s)
+            self._odom_fresh += 1
+            self.cond.notify_all()
+
+    def on_color(self, sample: ImageSample) -> None:
+        with self.cond:
+            self._count("color")
+            self.images.add_color(sample)
+            self.cond.notify_all()
+
+    def on_depth(self, sample: ImageSample) -> None:
+        with self.cond:
+            self._count("depth")
+            self.images.add_depth(sample)
+            self.cond.notify_all()
+
+    def ready(self) -> bool:
+        """Com `sim`, `/clock` visto e a primeira imagem de cor; sempre `READY_ODOM_COUNT` `/odom` com hora válida."""
+        if self._odom_fresh < READY_ODOM_COUNT:
+            return False
+        return not self._sim or (self._clock_seen and self.images.has_color)
+
+    def wait_ready(self, timeout_real_s: float) -> bool:
+        with self.cond:
+            if not self.cond.wait_for(self.ready, timeout_real_s):
+                return False
+            assert self._odom is not None
+            LOGGER.debug("event=ros2_ready now_s=%.3f odom_received_s=%.3f odom_dropped_before_clock=%d %s",
+                         self._now_s, self._odom.received_s, self._odom_dropped, self._counts)
+            return True
+
+    def latest_odom(self) -> OdomReading | None:
+        with self.cond:
+            return self._odom
+
+    def now_s(self) -> float:
+        with self.cond:
+            return self._now_s if self._sim else self._real_clock()
+
+    def now_s_locked(self) -> float:
+        """`/clock` atual; chamar com `cond` (predicados de espera)."""
+        return self._now_s
+
+    def _count(self, kind: str) -> None:
+        """Conta o callback e, no máximo 1 vez por segundo real, loga as contagens (DEBUG). Chamar com `cond`."""
+        self._counts[kind] += 1
+        real_s = self._real_clock()
+        if real_s - self._diag_real_s >= DIAG_PERIOD_S and LOGGER.isEnabledFor(logging.DEBUG):
+            self._diag_real_s = real_s
+            LOGGER.debug("event=ros2_callbacks now_s=%.3f dropped_odom=%d %s", self._now_s, self._odom_dropped,
+                         " ".join(f"{name}={count}" for name, count in self._counts.items()))
+
+
 class RclpyTransport:
     """`Ros2Transport` sobre `rclpy`: um nó, um executor numa thread daemon e o último valor de cada tópico.
 
     Com `sim` (modo gazebo) também assina `/clock` e as imagens, e o relógio do modo é o `/clock`. Sem `sim` (modo
     ros2) o relógio é `time.monotonic`. Levanta `ImportError` se o ROS 2 não foi carregado
     (`source /opt/ros/jazzy/setup.bash`). Não instala tratadores de sinal: `SIGINT` e `SIGTERM` continuam da CLI.
+    O estado e a regra de prontidão ficam no `TransportState`.
     """
 
     def __init__(self, link: Ros2Config, sim: GazeboConfig | None):
@@ -189,11 +285,7 @@ class RclpyTransport:
         self._link = link
         self._sim = sim
         self._rclpy = rclpy
-        self._cond = threading.Condition()
-        self._now_s = 0.0
-        self._clock_seen = False
-        self._odom: OdomReading | None = None
-        self._images = ImageBuffer()
+        self._state = TransportState(sim is not None)
         self._closed = False
         self._stamped = link.cmd_vel_type is CmdVelType.TWIST_STAMPED
         self._cmd_type = TwistStamped if self._stamped else Twist
@@ -215,19 +307,13 @@ class RclpyTransport:
         self._thread.start()
 
     def wait_ready(self, timeout_real_s: float) -> None:
-        """Espera o primeiro `/odom` (e, no gazebo, o `/clock` e a primeira imagem de cor).
+        """Espera `READY_ODOM_COUNT` `/odom` (e, no gazebo, depois do `/clock`, mais a primeira imagem de cor).
 
         Levanta `LinkLostError` se o publicador não responder no prazo.
         """
-        def ready() -> bool:
-            if self._sim is None:
-                return self._odom is not None
-            return self._clock_seen and self._odom is not None and self._images.has_color
-
-        what = "/odom" if self._sim is None else "/clock, /odom e câmera"
-        with self._cond:
-            if not self._cond.wait_for(ready, timeout_real_s):
-                raise LinkLostError(f"nenhuma resposta em {timeout_real_s} s ({what})")
+        if not self._state.wait_ready(timeout_real_s):
+            what = "/odom" if self._sim is None else "/clock, /odom e câmera"
+            raise LinkLostError(f"nenhuma resposta em {timeout_real_s} s ({what})")
 
     def publish_cmd(self, linear_m_s: float, angular_rad_s: float) -> None:
         message = self._cmd_type()
@@ -241,32 +327,30 @@ class RclpyTransport:
         self._publisher.publish(message)
 
     def latest_odom(self) -> OdomReading | None:
-        with self._cond:
-            return self._odom
+        return self._state.latest_odom()
 
     def latest_images(self, require_depth: bool = True) -> tuple[ImageSample | None, ImageSample | None]:
         if self._sim is None:
             raise RuntimeError(GAZEBO_ONLY)
-        with self._cond:
-            return self._images.latest(require_depth)
+        with self._state.cond:
+            return self._state.images.latest(require_depth)
 
     def wait_for_images(self, after_stamp_s: float, real_timeout_s: float, require_depth: bool) -> bool:
         if self._sim is None:
             raise RuntimeError(GAZEBO_ONLY)
-        with self._cond:
-            return self._cond.wait_for(lambda: self._images.ready(after_stamp_s, require_depth), real_timeout_s)
+        state = self._state
+        with state.cond:
+            return state.cond.wait_for(lambda: state.images.ready(after_stamp_s, require_depth), real_timeout_s)
 
     def now_s(self) -> float:
-        if self._sim is None:
-            return time.monotonic()
-        with self._cond:
-            return self._now_s
+        return self._state.now_s()
 
     def wait_until(self, deadline_s: float, real_timeout_s: float) -> bool:
         if self._sim is None:
             raise RuntimeError(GAZEBO_ONLY)
-        with self._cond:
-            return self._cond.wait_for(lambda: self._now_s >= deadline_s, real_timeout_s)
+        state = self._state
+        with state.cond:
+            return state.cond.wait_for(lambda: state.now_s_locked() >= deadline_s, real_timeout_s)
 
     def close(self) -> None:
         """Publica velocidade zero, espera `flush_real_s` para a mensagem sair e encerra o ROS 2. Idempotente."""
@@ -281,34 +365,20 @@ class RclpyTransport:
         self._rclpy.shutdown()
 
     def _on_clock(self, message) -> None:
-        with self._cond:
-            self._now_s = message.clock.sec + message.clock.nanosec * NS_PER_S
-            self._clock_seen = True
-            self._cond.notify_all()
+        self._state.on_clock(message.clock.sec + message.clock.nanosec * NS_PER_S)
 
     def _on_odom(self, message) -> None:
         pose = message.pose.pose
         orientation = pose.orientation
         yaw_rad = math.atan2(2 * (orientation.w * orientation.z + orientation.x * orientation.y),
                              1 - 2 * (orientation.y ** 2 + orientation.z ** 2))
-        sample = OdomSample(pose.position.x, pose.position.y, yaw_rad, _stamp_s(message))
-        received_real_s = time.monotonic()
-        with self._cond:
-            received_s = received_real_s if self._sim is None else self._now_s
-            self._odom = OdomReading(sample, received_s, received_real_s)
-            self._cond.notify_all()
+        self._state.on_odom(OdomSample(pose.position.x, pose.position.y, yaw_rad, _stamp_s(message)))
 
     def _on_color(self, message) -> None:
-        sample = _image_sample(message)
-        with self._cond:
-            self._images.add_color(sample)
-            self._cond.notify_all()
+        self._state.on_color(_image_sample(message))
 
     def _on_depth(self, message) -> None:
-        sample = _image_sample(message)
-        with self._cond:
-            self._images.add_depth(sample)
-            self._cond.notify_all()
+        self._state.on_depth(_image_sample(message))
 
 
 def _stamp_s(message) -> float:

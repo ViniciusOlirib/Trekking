@@ -15,6 +15,11 @@
           </metal></pbr>
         </material>
       </visual>
+      <visual name="verso">
+        <pose>-0.0045 0 0.3 0 0 0</pose>
+        <geometry><box><size>0.004 0.2 0.2</size></box></geometry>
+        <material><ambient>0.3 0.3 0.3 1</ambient><diffuse>0.3 0.3 0.3 1</diffuse></material>
+      </visual>
       <visual name="poste">
         <pose>-0.008 0 0.1 0 0 0</pose>
         <geometry><box><size>0.01 0.01 0.2</size></box></geometry>

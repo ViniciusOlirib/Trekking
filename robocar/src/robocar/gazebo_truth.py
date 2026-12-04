@@ -1,8 +1,10 @@
-"""Verdade de campo da missão no Gazebo: pose real do carro contra a largada, a odometria e o meio-fio.
+"""Verdade de campo da missão no Gazebo: pose real do carro contra a largada, a odometria, o meio-fio e a faixa.
 
 Não importa `rclpy`. A pose real vem de `tools/gz_pose_trace.py` (CSV `t_s,x_m,y_m,yaw_rad` do `base_link`, no
 tempo simulado) e a odometria, dos eventos do log da missão (mesmo tempo simulado). Os obstáculos são lidos das
 colisões `col_*` do mundo. Frame da arena: x para leste, y para norte, yaw anti-horário.
+A faixa (D40): fora das zonas de cruzamento, o contorno do carro não passa para o outro lado do eixo da rua em que
+ele está (o lado do rumo cardinal do carro é o da direita).
 `python -m robocar.gazebo_truth` imprime as linhas `DIAG ground_truth ...` e sai com código 5 se algum limite falhar.
 """
 import argparse
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .gazebo_harness import DEFAULT_SCENARIO_PATH, GroundTruthLimits, load_gazebo_scenario
-from .settings import CONFIG_DIR, load_navigation, load_vehicle
+from .settings import CONFIG_DIR, NavigationConfig, load_navigation, load_vehicle
 
 Point = tuple[float, float]
 
@@ -29,6 +31,11 @@ CHASSIS_HALF_WIDTH_M = 0.1004
 # `wheel_width_rear` e `wheel_width_front` do URDF; `tests/test_urdf_geometry.py` confere os dois.
 WHEEL_WIDTH_REAR_M = 0.0301
 WHEEL_WIDTH_FRONT_M = 0.0260
+# Zona de cruzamento: o retângulo de interseção das duas ruas ampliado desta margem em cada lado; a rotatória também.
+LANE_ZONE_MARGIN_M = 0.25
+# Abaixo disto o carro está atravessado na rua (virando); a amostra não conta como andar na faixa.
+LANE_MIN_ALIGNMENT = 0.5
+LANE_REPORT_LIMIT = 5
 ODOMETRY_EVENT = re.compile(
     r"event=(?P<kind>corner_passed|transition) t_s=(?P<t>[-0-9.]+) .*?(?: corner=(?P<corner>\S+)| to=(?P<to>\S+)) .*?"
     r" x_m=(?P<x>[-0-9.]+) y_m=(?P<y>[-0-9.]+)")
@@ -73,6 +80,30 @@ class Arena:
 
 
 @dataclass(frozen=True)
+class StreetGrid:
+    """Eixos e larguras das ruas, em m no frame da arena: as ruas verticais em `x_axes_m`, as horizontais em `y_axes_m`."""
+    x_axes_m: tuple[float, ...]
+    y_axes_m: tuple[float, ...]
+    x_widths_m: tuple[float, ...]
+    y_widths_m: tuple[float, ...]
+
+    @classmethod
+    def from_navigation(cls, navigation: NavigationConfig) -> "StreetGrid":
+        return cls(navigation.street_x_m, navigation.street_y_m, navigation.street_x_width_m, navigation.street_y_width_m)
+
+
+@dataclass(frozen=True)
+class LaneViolation:
+    """Amostra em que o contorno do carro passou do eixo da rua: `distance_m` é a invasão (> 0) além do eixo."""
+    t_s: float
+    x_m: float
+    y_m: float
+    yaw_rad: float
+    street: str
+    distance_m: float
+
+
+@dataclass(frozen=True)
 class OdometryEvent:
     """Pose da odometria (eixo traseiro) registrada pela missão em `t_s`."""
     label: str
@@ -87,6 +118,8 @@ class GroundTruthResult:
     odometry_errors_m: tuple[tuple[str, float], ...]
     min_clearance_m: float
     failures: tuple[str, ...]
+    lane_violations: tuple[LaneViolation, ...] = ()
+    min_lane_margin_m: float | None = None
 
 
 def read_pose_trace(path: Path) -> list[PoseSample]:
@@ -218,17 +251,65 @@ def clearance_m(polygon: Sequence[Point], arena: Arena) -> float:
     return min(gaps)
 
 
+def _in_crossing_zone(x_m: float, y_m: float, grid: StreetGrid, discs: Sequence[Disc]) -> bool:
+    margin_m = LANE_ZONE_MARGIN_M
+    for x_axis, x_width in zip(grid.x_axes_m, grid.x_widths_m, strict=True):
+        if abs(x_m - x_axis) > x_width / 2 + margin_m:
+            continue
+        for y_axis, y_width in zip(grid.y_axes_m, grid.y_widths_m, strict=True):
+            if abs(y_m - y_axis) <= y_width / 2 + margin_m:
+                return True
+    return any(math.hypot(x_m - disc.x_m, y_m - disc.y_m) <= disc.radius_m + margin_m for disc in discs)
+
+
+def lane_margin(sample: PoseSample, polygon: Sequence[Point], grid: StreetGrid,
+                discs: Sequence[Disc] = ()) -> tuple[str, float] | None:
+    """`(rua, margem)` do contorno do carro à direita do eixo da rua em que ele está; `None` se não conta.
+
+    A margem é a menor distância dos vértices do contorno ao eixo, positiva do lado da direita do rumo e negativa
+    se o contorno passou do eixo. Não contam: zonas de cruzamento, fora de qualquer rua e carro atravessado na rua.
+    """
+    if _in_crossing_zone(sample.x_m, sample.y_m, grid, discs):
+        return None
+    cos_yaw, sin_yaw = math.cos(sample.yaw_rad), math.sin(sample.yaw_rad)
+    for x_axis, width_m in zip(grid.x_axes_m, grid.x_widths_m, strict=True):
+        if abs(sample.x_m - x_axis) <= width_m / 2:
+            if abs(sin_yaw) < LANE_MIN_ALIGNMENT:
+                return None
+            toward_right = 1.0 if sin_yaw > 0 else -1.0      # norte: a direita é +x
+            return f"x={x_axis:g}", min(toward_right * (x - x_axis) for x, _ in polygon)
+    for y_axis, width_m in zip(grid.y_axes_m, grid.y_widths_m, strict=True):
+        if abs(sample.y_m - y_axis) <= width_m / 2:
+            if abs(cos_yaw) < LANE_MIN_ALIGNMENT:
+                return None
+            toward_right = -1.0 if cos_yaw > 0 else 1.0      # leste: a direita é -y
+            return f"y={y_axis:g}", min(toward_right * (y - y_axis) for _, y in polygon)
+    return None
+
+
 def evaluate_ground_truth(trace: Sequence[PoseSample], events: Sequence[OdometryEvent], arena: Arena,
                           start_finish: Point, limits: GroundTruthLimits, wheelbase_m: float,
-                          track_rear_m: float, track_front_m: float, wheel_radius_m: float) -> GroundTruthResult:
+                          track_rear_m: float, track_front_m: float, wheel_radius_m: float,
+                          lane_grid: StreetGrid | None = None) -> GroundTruthResult:
     final_x, final_y = rear_axle_xy(trace[-1], wheelbase_m)
     final_distance_m = math.hypot(final_x - start_finish[0], final_y - start_finish[1])
     errors = []
     for event in events:
         truth_x, truth_y = interpolated_rear_axle_xy(trace, event.t_s, wheelbase_m)
         errors.append((event.label, math.hypot(truth_x - event.x_m, truth_y - event.y_m)))
-    min_clearance_m = min(clearance_m(footprint(sample, wheelbase_m, track_rear_m, track_front_m, wheel_radius_m), arena)
-                          for sample in trace)
+    polygons = [footprint(sample, wheelbase_m, track_rear_m, track_front_m, wheel_radius_m) for sample in trace]
+    min_clearance_m = min(clearance_m(polygon, arena) for polygon in polygons)
+    violations: list[LaneViolation] = []
+    min_lane_margin_m: float | None = None
+    if lane_grid is not None:
+        for sample, polygon in zip(trace, polygons, strict=True):
+            lane = lane_margin(sample, polygon, lane_grid, arena.discs)
+            if lane is None:
+                continue
+            street, margin_m = lane
+            min_lane_margin_m = margin_m if min_lane_margin_m is None else min(min_lane_margin_m, margin_m)
+            if margin_m < 0:
+                violations.append(LaneViolation(sample.t_s, sample.x_m, sample.y_m, sample.yaw_rad, street, -margin_m))
     failures = []
     if final_distance_m > limits.final_distance_m:
         failures.append(f"final_distance_m={final_distance_m:.3f} > {limits.final_distance_m}")
@@ -236,28 +317,39 @@ def evaluate_ground_truth(trace: Sequence[PoseSample], events: Sequence[Odometry
                  for label, error in errors if error >= limits.odometry_error_m]
     if min_clearance_m <= limits.min_curb_clearance_m:
         failures.append(f"min_clearance_m={min_clearance_m:.3f} <= {limits.min_curb_clearance_m}")
-    return GroundTruthResult(final_distance_m, tuple(errors), min_clearance_m, tuple(failures))
+    if violations:
+        worst = max(violations, key=lambda violation: violation.distance_m)
+        failures.append(f"lane_violations={len(violations)} (pior {worst.distance_m:.3f} m além do eixo de {worst.street} "
+                        f"em t_s={worst.t_s:.3f}); min_lane_margin_m={min_lane_margin_m:.3f} < 0")
+    return GroundTruthResult(final_distance_m, tuple(errors), min_clearance_m, tuple(failures), tuple(violations),
+                             min_lane_margin_m)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m robocar.gazebo_truth",
-                                     description="Confere a pose real do Gazebo contra a largada, a odometria e o meio-fio.")
+                                     description="Confere a pose real do Gazebo contra a largada, a odometria, o meio-fio e a faixa.")
     parser.add_argument("--trace", type=Path, required=True, help="CSV de tools/gz_pose_trace.py")
     parser.add_argument("--log", type=Path, required=True, help="log da missão com os eventos")
     parser.add_argument("--world", type=Path, required=True, help="mundo SDF com as colisões da arena")
     parser.add_argument("--scenario", type=Path, default=DEFAULT_SCENARIO_PATH)
     args = parser.parse_args(argv)
     vehicle = load_vehicle(CONFIG_DIR / "vehicle_sim.json")
-    start = load_navigation(CONFIG_DIR / "navigation.json").start_finish
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    start = navigation.start_finish
     limits = load_gazebo_scenario(args.scenario).ground_truth
     result = evaluate_ground_truth(
         read_pose_trace(args.trace), read_odometry_events(args.log.read_text(encoding="utf-8")),
         load_arena(args.world), (start.x_m, start.y_m), limits, vehicle.wheelbase_m, vehicle.track_width_rear_m,
-        vehicle.track_width_front_m, vehicle.wheel_radius_m)
+        vehicle.track_width_front_m, vehicle.wheel_radius_m, StreetGrid.from_navigation(navigation))
     print(f"DIAG ground_truth final_distance_m={result.final_distance_m:.3f} limit={limits.final_distance_m}")
     for label, error in result.odometry_errors_m:
         print(f"DIAG ground_truth odometry_error_m={error:.3f} at={label} limit={limits.odometry_error_m}")
     print(f"DIAG ground_truth min_curb_clearance_m={result.min_clearance_m:.3f} limit={limits.min_curb_clearance_m}")
+    margin = "n/a" if result.min_lane_margin_m is None else f"{result.min_lane_margin_m:.3f}"
+    print(f"DIAG ground_truth lane_violations={len(result.lane_violations)} min_lane_margin_m={margin}")
+    for violation in result.lane_violations[:LANE_REPORT_LIMIT]:
+        print(f"DIAG ground_truth lane_violation t_s={violation.t_s:.3f} x_m={violation.x_m:.3f} y_m={violation.y_m:.3f} "
+              f"yaw_rad={violation.yaw_rad:.3f} street={violation.street} distance_m={violation.distance_m:.3f}")
     for failure in result.failures:
         print(f"DIAG ground_truth FAIL {failure}")
     print(f"DIAG ground_truth {'FAIL' if result.failures else 'OK'}")

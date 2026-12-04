@@ -57,6 +57,8 @@ A rota não é uma lista de esquinas: `waypoints` em `config/navigation.json` s�
 
 A rota da prova simulada tem 10 esquinas e usa os 6 tipos de placa (`config/scenarios/gazebo_default.json` e `config/scenarios/mock_default.json`): do `no_straight` em (1,0; 4,0) ao `left` em (6,0; 4,0), passando pelo ponto de passagem (6,0; −1,1).
 
+Faixa da direita (D40): o carro anda sempre na faixa da direita. O alvo do guiamento é o eixo da rua deslocado `largura / 4` à direita do rumo (`street_x_width_m`, `street_y_width_m` e `drive_side` em `config/navigation.json`; 0,25 m nas ruas de 1,0 m e 0,20 m nas de 0,8 m). O ponto de virada de cada esquina é o encontro da faixa da direita de chegada com a de saída (no reto, a própria faixa). A largada e a chegada ficam no centro da faixa da rua norte, em (3,5; 4,25). A escolha de saída, as placas e os pontos de passagem seguem pelos eixos.
+
 ## Executar
 
 ```bash
@@ -127,7 +129,7 @@ PYTHONPATH=src:$PYTHONPATH .venv/bin/python -m robocar --mode gazebo --check-con
 
 - Sem ROS carregado, `--check-config` sai com código 2.
 - A suíte opcional do Gazebo roda com `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ROBOCAR_GAZEBO=1 .venv/bin/python -m pytest tests/test_gazebo_integration.py`, com o ROS carregado.
-- O mundo `sim/trekking_gazebo/worlds/trekking_mission.sdf`, os modelos e as texturas são gerados por `python -m robocar.gazebo_harness {generate-world,generate-models}` a partir de `config/scenarios/gazebo_default.json`.
+- O mundo `sim/trekking_gazebo/worlds/trekking_mission.sdf`, os modelos e as texturas são gerados por `python -m robocar.gazebo_harness {generate-world,generate-models}` a partir de `config/scenarios/gazebo_default.json`. As listras do eixo (traços brancos de 0,15 m a cada 0,30 m, só visuais, fora dos cruzamentos e da rotatória) são uma seção marcada do `trekking.sdf`, gerada por `python -m robocar.gazebo_harness generate-stripes` a partir das ruas de `config/navigation.json`. As placas ficam fora do asfalto, à direita do rumo de chegada (borda do quarteirão, da ilha ou da arena), com o verso opaco, e o semáforo da largada fica em (2,0; 4,65), ao norte da rua norte.
 
 Bitola efetiva da odometria (D36): `odom_track_width_m` em `config/vehicle*.json` é a única bitola que a integração do rumo da odometria de rodas usa (`odometry.py` e o nó de encoders); a cinemática e a verdade de campo ficam na geométrica `track_width_rear_m`. `bash tools/calibrate_odom_track.sh` mede `b_left`, `b_right`, `b_eff` e a deriva nas retas no Gazebo (4 curvas de 90° para cada lado, com 1 m de reta entre elas, e 2 retas de 2 m; carro posto por `set_pose` a leste da arena, onde o chão é o mesmo plano sem quarteirões) e imprime a linha `CALIB ...`; `PYTHONPATH=src .venv/bin/python tools/calibrate_odom_track.py gate <logs>` aplica os portões de B7. O valor medido depende do esterço: 0,1719 m a 0,30 rad, 0,1741 m a 0,40 rad e 0,1791 m a 0,5236 rad (`CALIB_STEER`), contra 0,168 m geométrico. O valor gravado no `vehicle_sim.json` vem do perfil de curva da missão: `--record-joints` do `run_gazebo_mission.sh` grava as juntas e `tools/calibrate_odom_track.py analyze-mission` mede cada curva pelo rumo real (a esterço fixo, o procedimento acima fica como diagnóstico). No carro real, o procedimento está em `docs/checklist-pista.md`.
 
@@ -138,6 +140,7 @@ Verdade de campo: depois de uma missão que termina em `FINISHED`, o roteiro com
 | Pose real final até `start_finish` (`final_distance_m`) | 0,40 m |
 | Pose real contra a odometria, em cada esquina deixada e na chegada (`odometry_error_m`) | 0,30 m |
 | Menor folga do retângulo do chassi e das rodas até meio-fios, canteiros, rotatória e borda da arena (`min_curb_clearance_m`) | 0,02 m |
+| Faixa (`lane_violations`, `min_lane_margin_m`): fora das zonas de cruzamento (interseção das duas ruas ampliada em 0,25 m, e a rotatória), nenhum ponto do contorno do carro passa do eixo da rua | 0 violações |
 
 Física do carro (`sim/robot_description/urdf/robot.urdf.xacro`):
 

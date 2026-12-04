@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from .odometry import Pose
-from .settings import CONFIG_DIR, ConfigError, Corner, _open
+from .settings import CONFIG_DIR, ConfigError, Corner, NavigationConfig, _open, load_navigation
 from .signs.detector import Route, SignObservation
 
 LOGGER = logging.getLogger(__name__)
@@ -40,7 +40,9 @@ SIGN_TEXTURE_PX = 256
 SCRIPTED_BOX_HALF_PX = 20
 SCRIPTED_SCORE = 0.9
 
-TRAFFIC_LIGHT_XY_M = (2.0, 4.40)
+# Fora da rua norte (y em [3,5; 4,5]), do lado norte, 0,15 m além da borda da rua: o carro da faixa da direita
+# (y = 4,25) passa a 0,40 m dele, na metade direita da imagem.
+TRAFFIC_LIGHT_XY_M = (2.0, 4.65)
 LAMP_HEIGHTS_M = {"green": 0.25, "yellow": 0.34, "red": 0.43}
 LAMP_DIAMETER_M = 0.06
 LIT_LAMP_DIAMETER_M = 0.062
@@ -86,11 +88,17 @@ class SignSource(Enum):
 
 @dataclass(frozen=True)
 class GazeboSign:
-    """Placa da esquina `(x_m, y_m)` para o carro que chega com rumo `approach`."""
+    """Placa da esquina `(x_m, y_m)` para o carro que chega com rumo `approach`.
+
+    `ahead_m` e `lateral_m`, quando presentes, substituem `sign_ahead_m` e `sign_lateral_m` do roteiro nesta placa
+    (placas que não cabem fora da pista na posição padrão).
+    """
     x_m: float
     y_m: float
     approach: Approach
     route: Route
+    ahead_m: float | None = None
+    lateral_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -111,7 +119,11 @@ class GroundTruthLimits:
 
 @dataclass(frozen=True)
 class GazeboScenario:
-    """Roteiro do modo Gazebo. As placas ficam `sign_ahead_m` além da esquina e `sign_lateral_m` à direita do rumo."""
+    """Roteiro do modo Gazebo.
+
+    As placas ficam `sign_ahead_m` além do cruzamento e `sign_lateral_m` à direita do EIXO da rua, fora do asfalto
+    (borda do quarteirão, da ilha ou da arena); `ahead_m` e `lateral_m` de cada placa podem substituí-los.
+    """
     traffic_light: TrafficLightSchedule
     ground_truth: GroundTruthLimits
     sign_source: SignSource
@@ -145,7 +157,9 @@ def load_gazebo_scenario(path: Path) -> GazeboScenario:
     signs = []
     for item in root.items("signs"):
         signs.append(GazeboSign(item.number("x_m"), item.number("y_m"), _enum_value(item, "approach", Approach),
-                                _enum_value(item, "route", Route)))
+                                _enum_value(item, "route", Route),
+                                item.number("ahead_m") if item.has("ahead_m") else None,
+                                item.number("lateral_m", gt=0) if item.has("lateral_m") else None))
         item.finish()
     keys = [(round(sign.x_m, POSITION_DECIMALS), round(sign.y_m, POSITION_DECIMALS), sign.approach) for sign in signs]
     if len(set(keys)) != len(keys):
@@ -164,7 +178,9 @@ def load_gazebo_scenario(path: Path) -> GazeboScenario:
 
 
 def sign_pose(sign: GazeboSign, ahead_m: float, lateral_m: float) -> tuple[float, float, float]:
-    """`(x, y, yaw)` do centro da placa: além da esquina, à direita do rumo, com a face voltada para o carro."""
+    """`(x, y, yaw)` do centro da placa: além do cruzamento, à direita do eixo, com a face voltada para o carro."""
+    ahead_m = ahead_m if sign.ahead_m is None else sign.ahead_m
+    lateral_m = lateral_m if sign.lateral_m is None else sign.lateral_m
     ahead_x, ahead_y = sign.approach.unit
     right_x, right_y = sign.approach.right_unit
     yaw_rad = math.atan2(math.sin(sign.approach.heading_rad + math.pi), math.cos(sign.approach.heading_rad + math.pi))
@@ -346,6 +362,11 @@ SIGN_MODEL_SDF = """<?xml version="1.0"?>
           </metal></pbr>
         </material>
       </visual>
+      <visual name="verso">
+        <pose>-0.0045 0 {center_z} 0 0 0</pose>
+        <geometry><box><size>0.004 {side} {side}</size></box></geometry>
+        <material><ambient>0.3 0.3 0.3 1</ambient><diffuse>0.3 0.3 0.3 1</diffuse></material>
+      </visual>
       <visual name="poste">
         <pose>-0.008 0 {pole_z} 0 0 0</pose>
         <geometry><box><size>0.01 0.01 {pole_length}</size></box></geometry>
@@ -441,6 +462,75 @@ def generate_models(models_dir: Path) -> None:
         make_sign_textures(models_dir / f"placa_{route.value}" / "materials" / "textures")
 
 
+# ---------------------------------------------------------------- listras do eixo
+
+STRIPES_BEGIN = "<!-- listras: gerado por robocar.gazebo_harness generate-stripes; não edite à mão -->"
+STRIPES_END = "<!-- fim das listras -->"
+STRIPE_LENGTH_M = 0.15
+STRIPE_WIDTH_M = 0.03
+STRIPE_PERIOD_M = 0.30
+STRIPE_THICKNESS_M = 0.001
+STRIPE_Z_M = 0.0025
+ROUNDABOUT_XY_M = (0.0, 0.0)
+ROUNDABOUT_STRIPE_RADIUS_M = 0.7 + 0.1
+
+
+def _street_legs(axes_m: Sequence[float], widths_m: Sequence[float]) -> list[tuple[float, float]]:
+    """Trechos entre as faixas de cruzamento das ruas que cruzam: `[axis_i + w_i/2, axis_i+1 - w_i+1/2]`."""
+    return [(axes_m[i] + widths_m[i] / 2, axes_m[i + 1] - widths_m[i + 1] / 2) for i in range(len(axes_m) - 1)
+            if axes_m[i + 1] - widths_m[i + 1] / 2 > axes_m[i] + widths_m[i] / 2]
+
+
+def stripe_centers(navigation: NavigationConfig) -> list[tuple[float, float, bool]]:
+    """Centros `(x, y, horizontal)` dos traços do eixo de todas as ruas, fora dos cruzamentos e da rotatória.
+
+    Em cada trecho, traços de `STRIPE_LENGTH_M` a cada `STRIPE_PERIOD_M`, centrados no trecho.
+    """
+    centers: list[tuple[float, float, bool]] = []
+    legs_along_x = _street_legs(navigation.street_x_m, navigation.street_x_width_m)
+    legs_along_y = _street_legs(navigation.street_y_m, navigation.street_y_width_m)
+    for horizontal, axes, legs in ((True, navigation.street_y_m, legs_along_x), (False, navigation.street_x_m, legs_along_y)):
+        for axis_m in axes:
+            for start_m, end_m in legs:
+                count = int((end_m - start_m - STRIPE_LENGTH_M) / STRIPE_PERIOD_M + 1e-9) + 1
+                first_m = (start_m + end_m) / 2 - (count - 1) * STRIPE_PERIOD_M / 2
+                for index in range(count):
+                    along_m = first_m + index * STRIPE_PERIOD_M
+                    x_m, y_m = (along_m, axis_m) if horizontal else (axis_m, along_m)
+                    reach_m = ROUNDABOUT_STRIPE_RADIUS_M + STRIPE_LENGTH_M / 2
+                    if math.hypot(x_m - ROUNDABOUT_XY_M[0], y_m - ROUNDABOUT_XY_M[1]) <= reach_m:
+                        continue
+                    centers.append((x_m, y_m, horizontal))
+    return centers
+
+
+def stripes_sdf(navigation: NavigationConfig) -> str:
+    """Seção marcada do `trekking.sdf` com o modelo `listras_eixo` (só visuais, sem colisão), por laço."""
+    visuals = []
+    for index, (x_m, y_m, horizontal) in enumerate(stripe_centers(navigation)):
+        size = (STRIPE_LENGTH_M, STRIPE_WIDTH_M) if horizontal else (STRIPE_WIDTH_M, STRIPE_LENGTH_M)
+        visuals.append(
+            f'        <visual name="traco_{index:03d}">\n'
+            f"          <pose>{x_m:.{POSITION_DECIMALS}f} {y_m:.{POSITION_DECIMALS}f} {STRIPE_Z_M} 0 0 0</pose>\n"
+            f"          <geometry><box><size>{size[0]} {size[1]} {STRIPE_THICKNESS_M}</size></box></geometry>\n"
+            "          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>\n"
+            "        </visual>\n")
+    return (f"    {STRIPES_BEGIN}\n"
+            '    <model name="listras_eixo">\n      <static>true</static>\n      <link name="link">\n'
+            f"{''.join(visuals)}      </link>\n    </model>\n    {STRIPES_END}\n")
+
+
+def apply_stripes(world_text: str, navigation: NavigationConfig) -> str:
+    """`world_text` com a seção de listras regerada: troca a seção marcada ou a insere antes de `</world>`."""
+    block = stripes_sdf(navigation)
+    begin, end = world_text.find(f"    {STRIPES_BEGIN}"), world_text.find(STRIPES_END)
+    if begin >= 0 and end > begin:
+        return world_text[:begin] + block + world_text[end + len(STRIPES_END) + 1:]
+    if world_text.count("</world>") != 1:
+        raise ValueError("mundo sem um único </world>")
+    return world_text.replace("  </world>", f"\n{block}\n  </world>")
+
+
 WORLD_PLUGINS = """
     <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
       <render_engine>ogre2</render_engine>
@@ -474,13 +564,18 @@ def generate_world(base_sdf: Path, scenario: GazeboScenario) -> str:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m robocar.gazebo_harness",
-                                     description="Gera o mundo, os modelos e as texturas do modo Gazebo.")
-    parser.add_argument("command", choices=("generate-world", "generate-models"))
+                                     description="Gera o mundo, os modelos, as texturas e as listras do modo Gazebo.")
+    parser.add_argument("command", choices=("generate-world", "generate-models", "generate-stripes"))
     parser.add_argument("--scenario", type=Path, default=DEFAULT_SCENARIO_PATH)
     parser.add_argument("--sim-dir", type=Path, default=SIM_PACKAGE_DIR)
     args = parser.parse_args(argv)
     if args.command == "generate-models":
         generate_models(args.sim_dir / "models")
+        return 0
+    if args.command == "generate-stripes":
+        base = args.sim_dir / "worlds" / "trekking.sdf"
+        base.write_text(apply_stripes(base.read_text(encoding="utf-8"), load_navigation(CONFIG_DIR / "navigation.json")),
+                        encoding="utf-8")
         return 0
     world = generate_world(args.sim_dir / "worlds" / "trekking.sdf", load_gazebo_scenario(args.scenario))
     (args.sim_dir / "worlds" / "trekking_mission.sdf").write_text(world, encoding="utf-8")

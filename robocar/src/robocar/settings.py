@@ -93,6 +93,15 @@ class _Section:
             raise self._fail(key, f"deve ser lista de {size} números, recebeu {value!r}")
         return self._checked_numbers(key, value, ge, le)
 
+    def positive_numbers(self, key: str) -> tuple[float, ...]:
+        value = self.raw(key)
+        if not isinstance(value, list) or not value:
+            raise self._fail(key, f"deve ser lista de números positivos, recebeu {value!r}")
+        items = self._checked_numbers(key, value, None, None)
+        if any(item <= 0 for item in items):
+            raise self._fail(key, f"deve conter só valores > 0, recebeu {value!r}")
+        return items
+
     def increasing_numbers(self, key: str, min_size: int) -> tuple[float, ...]:
         value = self.raw(key)
         if not isinstance(value, list) or len(value) < min_size:
@@ -454,11 +463,18 @@ class StartFinishConfig:
 
 @dataclass(frozen=True)
 class NavigationConfig:
-    """Rota por esquinas e ganhos do navegador. Distâncias em m, velocidades em m/s, ângulos em rad."""
+    """Rota por esquinas e ganhos do navegador. Distâncias em m, velocidades em m/s, ângulos em rad.
+
+    `street_x_m`/`street_y_m` são os eixos das ruas e `street_x_width_m`/`street_y_width_m`, as larguras (uma por
+    eixo). O carro segue a faixa `drive_side` ("right"): o eixo deslocado de `largura / 4`.
+    """
     start_finish: StartFinishConfig
     waypoints: tuple[Corner, ...]
     street_x_m: tuple[float, ...]
     street_y_m: tuple[float, ...]
+    street_x_width_m: tuple[float, ...]
+    street_y_width_m: tuple[float, ...]
+    drive_side: str
     prohibition_priority: tuple[Route, ...]
     goal_tolerance_m: float
     corner_turn_radius_m: float
@@ -489,11 +505,24 @@ def load_navigation(path: Path = CONFIG_DIR / "navigation.json") -> NavigationCo
         raise ConfigError(f"{path.name}: chave 'prohibition_priority' deve ordenar straight, right e left, "
                           f"recebeu {list(priority_names)!r}")
     priority = tuple(Route(name) for name in priority_names)
+    street_x_m = root.increasing_numbers("street_x_m", 2)
+    street_y_m = root.increasing_numbers("street_y_m", 2)
+    street_x_width_m = root.positive_numbers("street_x_width_m")
+    street_y_width_m = root.positive_numbers("street_y_width_m")
+    if len(street_x_width_m) != len(street_x_m) or len(street_y_width_m) != len(street_y_m):
+        raise ConfigError(f"{path.name}: 'street_x_width_m' e 'street_y_width_m' devem ter um valor por eixo de "
+                          f"'street_x_m' ({len(street_x_m)}) e 'street_y_m' ({len(street_y_m)})")
+    drive_side = root.text("drive_side")
+    if drive_side != "right":
+        raise ConfigError(f"{path.name}: chave 'drive_side' deve ser 'right', recebeu {drive_side!r}")
     config = NavigationConfig(
         start_finish=start_finish,
         waypoints=tuple(waypoints),
-        street_x_m=root.increasing_numbers("street_x_m", 2),
-        street_y_m=root.increasing_numbers("street_y_m", 2),
+        street_x_m=street_x_m,
+        street_y_m=street_y_m,
+        street_x_width_m=street_x_width_m,
+        street_y_width_m=street_y_width_m,
+        drive_side=drive_side,
         prohibition_priority=priority,
         goal_tolerance_m=root.number("goal_tolerance_m", gt=0),
         corner_turn_radius_m=root.number("corner_turn_radius_m", gt=0),

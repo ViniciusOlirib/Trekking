@@ -16,10 +16,12 @@ from robocar.gazebo_truth import (
     Disc,
     OdometryEvent,
     PoseSample,
+    StreetGrid,
     clearance_m,
     evaluate_ground_truth,
     footprint,
     interpolated_rear_axle_xy,
+    lane_margin,
     load_arena,
     main,
     polygon_gap_m,
@@ -203,3 +205,91 @@ def test_cli_exits_with_the_limit_code_and_prints_the_diagnostics(tmp_path, caps
     output = capsys.readouterr().out
     assert "DIAG ground_truth final_distance_m=" in output
     assert "DIAG ground_truth FAIL" in output
+
+
+# ---------------------------------------------------------------- faixa da direita (C3)
+
+GRID = StreetGrid((-6.0, -1.0, 1.0, 6.0), (-4.0, -1.1, 1.1, 4.0), (1.0, 1.0, 1.0, 1.0), (1.0, 0.8, 0.8, 1.0))
+LANE_DISC = (Disc(0.0, 0.0, 0.7),)
+
+
+def lane_of(sample: PoseSample, vehicle: VehicleConfig, grid: StreetGrid = GRID):
+    polygon = footprint(sample, vehicle.wheelbase_m, vehicle.track_width_rear_m, vehicle.track_width_front_m,
+                        vehicle.wheel_radius_m)
+    return lane_margin(sample, polygon, grid, LANE_DISC)
+
+
+def lane_evaluate(trace, vehicle: VehicleConfig):
+    return evaluate_ground_truth(trace, [], OPEN_ARENA, START, LIMITS, vehicle.wheelbase_m, vehicle.track_width_rear_m,
+                                 vehicle.track_width_front_m, vehicle.wheel_radius_m, GRID)
+
+
+def lane_trace(y_m: float, yaw_rad: float, x_from_m: float = 5.0, x_to_m: float = 2.0) -> list[PoseSample]:
+    """Trecho da rua norte, entre as esquinas de x=6 e x=1, na pista `y_m`."""
+    return [PoseSample(float(step), x_from_m + (x_to_m - x_from_m) * step / 10, y_m, yaw_rad) for step in range(11)]
+
+
+def test_the_car_centered_on_its_right_lane_is_inside_with_the_expected_margin(vehicle: VehicleConfig):
+    west = lane_of(PoseSample(0.0, 3.0, 4.25, math.pi), vehicle)
+    east = lane_of(PoseSample(0.0, 3.0, 3.75, 0.0), vehicle)
+    assert west[0] == east[0] == "y=4"
+    assert west[1] == pytest.approx(0.25 - CHASSIS_HALF_WIDTH_M)
+    assert east[1] == pytest.approx(0.25 - CHASSIS_HALF_WIDTH_M)
+    narrow = lane_of(PoseSample(0.0, 3.0, 1.1 + 0.2, math.pi), vehicle)
+    assert narrow[1] == pytest.approx(0.20 - CHASSIS_HALF_WIDTH_M)
+    vertical = lane_of(PoseSample(0.0, 6.25, 2.0, math.pi / 2), vehicle)      # norte pela rua x=6: direita = +x
+    assert vertical[0] == "x=6" and vertical[1] == pytest.approx(0.25 - CHASSIS_HALF_WIDTH_M)
+
+
+def test_a_trace_inside_the_right_lane_passes_the_lane_criterion(vehicle: VehicleConfig):
+    result = lane_evaluate(lane_trace(4.25, math.pi), vehicle)
+    assert result.lane_violations == ()
+    assert result.min_lane_margin_m == pytest.approx(0.25 - CHASSIS_HALF_WIDTH_M)
+    assert not [failure for failure in result.failures if failure.startswith("lane")]
+
+
+def test_a_one_centimetre_invasion_of_the_axis_fails(vehicle: VehicleConfig):
+    just_inside = lane_evaluate(lane_trace(4.0 + CHASSIS_HALF_WIDTH_M + 0.001, math.pi), vehicle)
+    assert just_inside.lane_violations == ()
+    result = lane_evaluate(lane_trace(4.0 + CHASSIS_HALF_WIDTH_M - 0.01, math.pi), vehicle)
+    assert len(result.lane_violations) == 11
+    assert result.lane_violations[0].distance_m == pytest.approx(0.01)
+    assert result.lane_violations[0].street == "y=4"
+    assert result.min_lane_margin_m == pytest.approx(-0.01)
+    assert [failure for failure in result.failures if failure.startswith("lane_violations")]
+
+
+def test_driving_on_the_axis_or_in_the_opposite_lane_fails(vehicle: VehicleConfig):
+    assert lane_evaluate(lane_trace(4.0, math.pi), vehicle).lane_violations
+    assert lane_evaluate(lane_trace(3.75, math.pi), vehicle).lane_violations      # faixa de quem vai a leste
+
+
+def test_crossing_the_axis_inside_a_crossing_zone_is_allowed(vehicle: VehicleConfig):
+    # cruzamento (1; 4): zona x em [0,25; 1,75]; cruzar o eixo y=4 ali não conta
+    inside = [PoseSample(float(step), 1.0, 4.4 - 0.08 * step, -math.pi / 2) for step in range(11)]
+    result = lane_evaluate(inside, vehicle)
+    assert result.lane_violations == () and result.min_lane_margin_m is None
+    just_outside_the_zone = lane_of(PoseSample(0.0, 1.8, 4.0, math.pi), vehicle)
+    assert just_outside_the_zone is not None and just_outside_the_zone[1] < 0
+
+
+def test_the_whole_central_roundabout_counts_as_a_crossing(vehicle: VehicleConfig):
+    assert lane_of(PoseSample(0.0, 0.0, 0.9, math.pi), vehicle) is None
+    assert lane_of(PoseSample(0.0, 0.0, -0.8, math.pi), vehicle) is None
+    assert lane_of(PoseSample(0.0, 0.7, 0.0, math.pi / 2), vehicle) is None
+
+
+def test_a_car_across_the_street_or_outside_any_street_is_not_checked(vehicle: VehicleConfig):
+    assert lane_of(PoseSample(0.0, 3.0, 4.0, math.pi / 2), vehicle) is None
+    assert lane_of(PoseSample(0.0, 3.0, 2.5, math.pi), vehicle) is None
+
+
+def test_the_cli_reports_the_lane_violations(tmp_path, capsys):
+    trace = tmp_path / "trace.csv"
+    trace.write_text("".join(f"{t_s},{5.0 - 0.05 * t_s},4.0,3.14159265\n" for t_s in range(50)), encoding="utf-8")
+    log = tmp_path / "mission.log"
+    log.write_text(LOG, encoding="utf-8")
+    assert main(["--trace", str(trace), "--log", str(log), "--world", str(WORLD)]) == 5
+    output = capsys.readouterr().out
+    assert "DIAG ground_truth lane_violations=" in output and "min_lane_margin_m=-" in output
+    assert "DIAG ground_truth lane_violation t_s=" in output and "street=y=4" in output

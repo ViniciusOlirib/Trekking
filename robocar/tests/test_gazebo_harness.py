@@ -1,5 +1,6 @@
 import dataclasses
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -105,20 +106,52 @@ def test_approach_from_yaw_picks_the_nearest_cardinal(yaw_rad, approach):
     assert approach_from_yaw(yaw_rad) is approach
 
 
+def lane_offset_m(sign):
+    """Largura / 4 da rua em que o carro chega à esquina da placa."""
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    dx, _ = sign.approach.unit
+    if dx != 0:
+        return navigation.street_y_width_m[navigation.street_y_m.index(sign.y_m)] / 4
+    return navigation.street_x_width_m[navigation.street_x_m.index(sign.x_m)] / 4
+
+
 def car_pose_before_corner(sign, distance_m):
+    """Pose do eixo traseiro no centro da faixa da direita, `distance_m` antes do cruzamento (ao longo do rumo)."""
     dx, dy = sign.approach.unit
-    return Pose(sign.x_m - dx * distance_m, sign.y_m - dy * distance_m, sign.approach.heading_rad)
+    rx, ry = sign.approach.right_unit
+    offset_m = lane_offset_m(sign)
+    return Pose(sign.x_m - dx * distance_m + rx * offset_m, sign.y_m - dy * distance_m + ry * offset_m,
+                sign.approach.heading_rad)
+
+
+def effective_ahead_m(scenario, sign):
+    return scenario.sign_ahead_m if sign.ahead_m is None else sign.ahead_m
 
 
 @pytest.mark.parametrize("distance_m", APPROACH_DISTANCES_M)
-def test_every_scripted_sign_projects_inside_the_sign_roi(scenario, vehicle, distance_m):
+def test_every_scripted_sign_projects_inside_the_sign_roi_from_the_right_lane(scenario, vehicle, distance_m):
     x0, y0, x1, y1 = load_vision(CONFIG_DIR / "vision.json").sign_roi
     height_px, width_px = IMAGE_SIZE[:2]
     for sign in scenario.signs:
+        if distance_m + effective_ahead_m(scenario, sign) - 0.161 < 0.5:
+            continue    # placa antes do cruzamento: sai do campo da câmera quando o carro chega perto dela
         x_m, y_m, _ = sign_pose(sign, scenario.sign_ahead_m, scenario.sign_lateral_m)
         camera = camera_pose_from_rear_axle(car_pose_before_corner(sign, distance_m), vehicle.wheelbase_m)
         u, v = project_to_image(camera, (x_m, y_m, harness.SIGN_CENTER_HEIGHT_M), HFOV, width_px, height_px)
         assert x0 <= u / width_px <= x1 and y0 <= v / height_px <= y1, (sign, distance_m, u, v)
+
+
+def test_every_scripted_sign_is_in_the_mission_depth_range_when_the_sign_window_opens(scenario, vehicle):
+    """A janela abre a `sign_window_max_m` do ponto de virada, ou logo após a curva anterior se a perna for curta."""
+    mission = load_mission(CONFIG_DIR / "mission.json")
+    low_m, high_m = mission.sign_depth_range_m
+    previous_xy = (load_navigation(CONFIG_DIR / "navigation.json").start_finish.x_m, 4.0)
+    for sign in scenario.signs:
+        leg_m = abs(sign.x_m - previous_xy[0]) + abs(sign.y_m - previous_xy[1])
+        open_m = min(mission.sign_window_max_m, leg_m - 0.25)
+        depth_m = open_m + effective_ahead_m(scenario, sign) - (vehicle.wheelbase_m / 2 + harness.CAMERA_X_FROM_BASE_M)
+        assert low_m <= depth_m <= high_m, (sign, depth_m)
+        previous_xy = (sign.x_m, sign.y_m)
 
 
 def test_projection_of_a_point_straight_ahead_is_the_image_center_and_behind_is_none():
@@ -214,7 +247,7 @@ def test_sequencer_command_is_the_gz_set_pose_service_of_the_mission_world(scena
     assert command[:4] == ["gz", "service", "-s", "/world/trekking_mission/set_pose"]
     assert command[command.index("--reqtype") + 1] == "gz.msgs.Pose"
     assert command[command.index("--reptype") + 1] == "gz.msgs.Boolean"
-    assert "x: 2.0000 y: 4.4000" in request_of(command)
+    assert "x: 2.0000 y: 4.6500" in request_of(command)
 
 
 def test_a_failed_command_does_not_stop_the_remaining_lamps(scenario):
@@ -323,3 +356,111 @@ def test_scenario_dataclass_is_frozen(scenario):
 
 def test_default_paths_point_into_the_repository():
     assert Path(harness.DEFAULT_SCENARIO_PATH) == SCENARIO_PATH
+
+
+# ---------------------------------------------------------------- placas e semáforo fora da pista (D40)
+
+SIGN_CLEARANCE_M = 0.05
+
+
+def road_free_of(arena, points, margin_m):
+    """Todos os `points`, ampliados de `margin_m` em cada direção, ficam sobre um quarteirão/canteiro ou fora do carpete."""
+    bounds = arena.bounds
+    for x_m, y_m in points:
+        for dx in (-margin_m, 0.0, margin_m):
+            for dy in (-margin_m, 0.0, margin_m):
+                px, py = x_m + dx, y_m + dy
+                outside = not bounds.x_min_m <= px <= bounds.x_max_m or not bounds.y_min_m <= py <= bounds.y_max_m
+                on_block = any(box.x_min_m <= px <= box.x_max_m and box.y_min_m <= py <= box.y_max_m for box in arena.boxes)
+                if not outside and not on_block:
+                    return False
+    return True
+
+
+def test_every_sign_stands_off_the_asphalt_by_at_least_five_centimetres(scenario):
+    from robocar.gazebo_truth import load_arena
+    arena = load_arena(SIM_PACKAGE / "worlds" / "trekking_mission.sdf")
+    assert not arena.discs or all(
+        math.hypot(*sign_pose(sign, scenario.sign_ahead_m, scenario.sign_lateral_m)[:2]) > 0.7 + 0.2
+        for sign in scenario.signs)
+    for sign in scenario.signs:
+        x_m, y_m, _ = sign_pose(sign, scenario.sign_ahead_m, scenario.sign_lateral_m)
+        right_x, right_y = sign.approach.right_unit
+        ahead_x, ahead_y = sign.approach.unit
+        half = harness.SIGN_SIDE_M / 2
+        corners = [(x_m + right_x * lateral + ahead_x * along, y_m + right_y * lateral + ahead_y * along)
+                   for lateral in (-half, half) for along in (-0.005, 0.005)]
+        assert road_free_of(arena, corners, SIGN_CLEARANCE_M), (sign, x_m, y_m)
+
+
+def test_the_traffic_light_is_outside_the_north_street_and_in_view_of_the_start(vehicle):
+    light_x, light_y = harness.TRAFFIC_LIGHT_XY_M
+    assert light_y > 4.5 + SIGN_CLEARANCE_M
+    start = load_navigation(CONFIG_DIR / "navigation.json").start_finish
+    camera = camera_pose_from_rear_axle(Pose(start.x_m, start.y_m, start.yaw_rad), vehicle.wheelbase_m)
+    u, v = project_to_image(camera, (light_x, light_y, harness.LAMP_HEIGHTS_M["red"]), HFOV, 640, 480)
+    assert 0.5 <= u / 640 <= 1.0 and 0 <= v / 480 <= 1.0
+
+
+def test_a_sign_may_override_the_default_position_in_the_scenario(tmp_path):
+    def override(data):
+        data["signs"][0].update(ahead_m=-0.4, lateral_m=0.9)
+    scenario = load_gazebo_scenario(write_scenario(tmp_path, override))
+    assert (scenario.signs[0].ahead_m, scenario.signs[0].lateral_m) == (-0.4, 0.9)
+    assert sign_pose(scenario.signs[0], 0.25, 0.65)[:2] == pytest.approx((1.0 + 0.4, 4.0 + 0.9))
+    with pytest.raises(ConfigError, match="lateral_m"):
+        load_gazebo_scenario(write_scenario(tmp_path, lambda data: data["signs"][0].update(lateral_m=0.0)))
+
+
+# ---------------------------------------------------------------- listras do eixo
+
+def stripe_boxes():
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    return navigation, harness.stripe_centers(navigation)
+
+
+def test_stripes_lie_on_street_axes_outside_every_crossing_and_the_roundabout():
+    navigation, centers = stripe_boxes()
+    assert len(centers) == 192
+    for x_m, y_m, horizontal in centers:
+        axis_m, along_m, axes, _widths, cross_axes, cross_widths = (
+            (y_m, x_m, navigation.street_y_m, navigation.street_y_width_m, navigation.street_x_m, navigation.street_x_width_m)
+            if horizontal else
+            (x_m, y_m, navigation.street_x_m, navigation.street_x_width_m, navigation.street_y_m, navigation.street_y_width_m))
+        assert any(abs(axis_m - axis) < 1e-9 for axis in axes)
+        half_dash = harness.STRIPE_LENGTH_M / 2
+        for cross, width in zip(cross_axes, cross_widths, strict=True):
+            assert abs(along_m - cross) - half_dash >= width / 2 - 1e-9, (x_m, y_m)
+        assert math.hypot(x_m, y_m) > harness.ROUNDABOUT_STRIPE_RADIUS_M
+
+
+def test_stripes_are_dashed_with_the_planned_period_and_have_no_collision():
+    _, centers = stripe_boxes()
+    leg = sorted(x_m for x_m, y_m, horizontal in centers if horizontal and y_m == 4.0 and 1.5 < x_m < 5.5)
+    assert all(math.isclose(second - first, harness.STRIPE_PERIOD_M) for first, second in itertools.pairwise(leg))
+    assert harness.STRIPE_LENGTH_M < harness.STRIPE_PERIOD_M
+    assert "<collision" not in harness.stripes_sdf(load_navigation(CONFIG_DIR / "navigation.json"))
+
+
+def test_the_versioned_base_world_carries_the_generated_stripes_section():
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    base = (SIM_PACKAGE / "worlds" / "trekking.sdf").read_text(encoding="utf-8")
+    assert harness.apply_stripes(base, navigation) == base
+    assert base.count(harness.STRIPES_BEGIN) == 1 and base.count(harness.STRIPES_END) == 1
+    assert base.count('<visual name="traco_') == 192
+    mission = (SIM_PACKAGE / "worlds" / "trekking_mission.sdf").read_text(encoding="utf-8")
+    assert mission.count('<visual name="traco_') == 192
+
+
+def test_apply_stripes_inserts_once_and_replaces_in_place():
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    bare = '<sdf><world name="w">\n  </world></sdf>'
+    once = harness.apply_stripes(bare, navigation)
+    assert once.count('<model name="listras_eixo">') == 1
+    assert harness.apply_stripes(once, navigation) == once
+
+
+def test_the_sign_has_an_opaque_back_so_it_cannot_be_read_from_behind():
+    model = (SIM_PACKAGE / "models" / "placa_left" / "model.sdf").read_text(encoding="utf-8")
+    assert '<visual name="verso">' in model
+    assert model.index('<visual name="face">') < model.index('<visual name="verso">') < model.index('<visual name="poste">')

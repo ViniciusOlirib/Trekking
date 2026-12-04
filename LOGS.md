@@ -53,3 +53,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - O carro chega à largada por uma rota por objetivo, em que cada placa escolhe a saída da esquina, e o detector real lê as 6 placas da prova nas 10 esquinas do Gazebo. Três voltas com `--signs detector` terminam em `FINISHED`, com as 10 placas confirmadas iguais ao gabarito, chegada a 0,204 a 0,207 m (limite 0,40 m) e erro máximo por esquina de 0,070 a 0,071 m (limite 0,30 m). A interface do Gazebo mostra as placas com `--gui-engine ogre2`.
 - Cinco revisões: a 1 parou no B4 por erro de rumo da odometria nas curvas (chegada a 0,49 a 0,50 m) e um `link_lost` na largada; a 2 calibrou a bitola efetiva e corrigiu o `link_lost`; a 3 recalibrou no perfil de curva da missão, porque a calibração a esterço fixo piorou a volta; a 4 pôs a chegada em 0,18 m, a bitola em 0,169 m e a interface em `ogre2`, porque o Ogre 1 escondia as placas; a 5 escolheu a placa mais próxima, porque placas alinhadas atrás dividiam os votos e o B5 parou na 9ª esquina.
 - M7 concluído, aguarda confirmação do humano. Decisões D33 a D37 no ciclo, e `finish_radius_m` 0,35 para 0,18 aprovado pelo humano. `L-015` resolvido.
+
+## Cycle 8, Andar na faixa da direita (2026-12-04)
+
+- O carro segue o centro da faixa da direita, a 0,25 m do eixo nas ruas de 1,0 m e a 0,20 m nas de 0,8 m, e começa em y = 4,25. O Gazebo desenha as listras do eixo, e placas e semáforo saem do asfalto. Nas 7 execuções finais, todas `FINISHED`, com 0 invasões da faixa, margem de ~0,05 m e folga ao meio-fio de 0,021 a 0,032 m.
+- Dois ajustes de placas: a placa 2 era lida por trás do carro, e ganhou verso opaco; a placa 3 não coletava 3 votos numa perna curta (2 de 3 execuções com `sign_timeout`), e foi para 1,2 m depois da esquina.
+- M8 concluído, aguarda confirmação do humano. Decisão D40 no ciclo. A folga ao meio-fio e a margem até o eixo vão para o `LATER.md` como itens de medição na pista.

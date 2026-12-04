@@ -86,7 +86,7 @@ def generate_launch_description():
             '-topic', 'robot_description',
             '-name', 'Margarete',
             '-x', '3.4258775',
-            '-y', '4.00',
+            '-y', '4.25',
             '-z', '0.06',
             '-Y', '3.14159265'
         ],

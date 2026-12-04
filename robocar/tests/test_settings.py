@@ -167,6 +167,23 @@ def test_invalid_prohibition_priority_is_rejected(tmp_path):
         load_navigation(path)
 
 
+def test_the_lane_keys_of_navigation_are_validated(tmp_path):
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    assert navigation.street_x_width_m == (1.0, 1.0, 1.0, 1.0)
+    assert navigation.street_y_width_m == (1.0, 0.8, 0.8, 1.0)
+    assert navigation.drive_side == "right"
+    for key, value, match in [("street_x_width_m", [1.0, 1.0, 1.0], "um valor por eixo"),
+                              ("street_y_width_m", [1.0, 0.0, 0.8, 1.0], "street_y_width_m"),
+                              ("street_y_width_m", [1.0, -0.8, 0.8, 1.0], "street_y_width_m"),
+                              ("drive_side", "left", "drive_side")]:
+        path = write_modified(tmp_path, "navigation.json", lambda data, key=key, value=value: data.update({key: value}))
+        with pytest.raises(ConfigError, match=match):
+            load_navigation(path)
+    missing = write_modified(tmp_path, "navigation.json", lambda data: data.pop("drive_side"))
+    with pytest.raises(ConfigError, match="drive_side"):
+        load_navigation(missing)
+
+
 def test_unknown_vision_key_is_rejected_including_the_former_legacy_keys(tmp_path):
     shutil.copy(CONFIG_DIR / "vision.json", tmp_path / "vision.json")
     assert load_vision(tmp_path / "vision.json").sign_detector.backend == "trained"

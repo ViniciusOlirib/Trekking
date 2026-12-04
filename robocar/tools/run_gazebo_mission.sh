@@ -89,6 +89,9 @@ json.dump(data, open(target, "w", encoding="utf-8"))
 PY
 
 ros2 daemon stop > /dev/null 2>&1 || true
+# Processos mortos com SIGKILL (o cleanup daqui, pkill) deixam segmentos e portas zumbis do Fast DDS em /dev/shm;
+# com eles, o /wheel_odom pode nunca chegar à missão (link_lost na largada). `shm clean` só apaga o que ninguém usa.
+fastdds shm clean > /dev/null 2>&1 || true
 GAZEBO_LOG="$LOG_DIR/gazebo_$STAMP.log"
 setsid ros2 launch trekking_gazebo spawn_robot.launch.py "headless:=$HEADLESS" "gui_render_engine:=$GUI_ENGINE" "world:=$WORLD" \
     > "$GAZEBO_LOG" 2>&1 &
@@ -108,6 +111,11 @@ ENCODER_LOG="$LOG_DIR/encoder_odom_$STAMP.log"
 PYTHONPATH="$ROOT/src:${PYTHONPATH:-}" .venv/bin/python tools/encoder_odom_node.py > "$ENCODER_LOG" 2>&1 &
 BACKGROUND_PIDS+=("$!")
 wait_for_topic /wheel_odom
+# O tópico existir (`ros2 topic list`) não prova que as mensagens chegam: espera uma mensagem de verdade (L-023).
+if ! timeout 10 ros2 topic echo --once --no-daemon --no-arr /wheel_odom > /dev/null 2>&1; then
+    echo "/wheel_odom existe mas nenhuma mensagem chegou em 10 s" >&2
+    exit 1
+fi
 # Os 3 `ros2 topic echo` são diagnóstico do desligamento seguro e só sobem com --sigint-after: ligados em toda
 # execução, eles atrasavam a entrega do /wheel_odom à missão na largada (link_lost em ~metade das subidas; 0 em 6 sem eles).
 if [[ -n "$SIGINT_AFTER" ]]; then

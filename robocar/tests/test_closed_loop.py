@@ -57,7 +57,9 @@ def test_car_drives_from_start_to_corner_one_in_under_20_simulated_seconds(bridg
     step, elapsed_s = loop.run_until_corner(MAX_SIM_TIME_S)
     pose = loop.odometry.pose
     assert (step.target.x_m, step.target.y_m) == FIRST_CORNER_XY
-    assert math.hypot(pose.x_m - FIRST_CORNER_XY[0], pose.y_m - FIRST_CORNER_XY[1]) < loop.config.corner_turn_radius_m
+    aim_x, aim_y = loop.navigator.aim_point
+    assert (aim_x, aim_y) == pytest.approx((1.0, 4.25))    # faixa da direita de quem vai a oeste
+    assert math.hypot(pose.x_m - aim_x, pose.y_m - aim_y) < loop.config.corner_turn_radius_m
     assert elapsed_s < MAX_SIM_TIME_S
 
 
@@ -69,4 +71,6 @@ def test_left_sign_at_corner_one_sends_the_car_to_the_next_corner(bridge, vehicl
     step, _ = loop.run_until_corner(MAX_SIM_TIME_S)
     pose = loop.odometry.pose
     assert (step.target.x_m, step.target.y_m) == LEFT_EXIT_XY
-    assert math.hypot(pose.x_m - LEFT_EXIT_XY[0], pose.y_m - LEFT_EXIT_XY[1]) < loop.config.corner_turn_radius_m
+    aim_x, aim_y = loop.navigator.aim_point
+    assert (aim_x, aim_y) == pytest.approx((0.75, 1.1))    # faixa da direita de quem vai ao sul pela rua x=1
+    assert math.hypot(pose.x_m - aim_x, pose.y_m - aim_y) < loop.config.corner_turn_radius_m

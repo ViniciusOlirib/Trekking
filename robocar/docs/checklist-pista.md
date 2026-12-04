@@ -53,6 +53,7 @@ Há dois caminhos para o carro real, e os itens dizem qual vale para cada um: `e
   ```
 
 - [ ] Cada esquina da rota tem a sua placa montada e legível desde a aproximação. A rota vem dos pontos de passagem de `config/navigation.json` e das placas: a placa obrigatória força a saída e a de proibição só elimina uma, e o carro segue pelo caminho mais curto até o próximo ponto de passagem. Esquina sem placa para o carro (`sign_timeout`).
+- [ ] As placas ficam fora da pista, à direita do rumo de chegada de cada esquina (calçada ou borda do quarteirão, a pelo menos 5 cm da borda da rua), e o semáforo da largada fora da rua. O carro anda na faixa da direita: meça a largura real de cada rua (`street_x_width_m`, `street_y_width_m` em `config/navigation.json`; o alvo é o eixo deslocado `largura / 4`) e confira se a largada e a chegada ficam no centro da faixa da direita da rua norte (`start_finish`).
 - [ ] No log, cada esquina tem um evento `sign_confirmed` com a distância de leitura (`depth_m`).
 - [ ] Anote a latência real da percepção na RPi5 (`L-009`).
 

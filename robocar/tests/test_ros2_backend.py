@@ -225,3 +225,133 @@ def test_image_buffer_drops_old_samples():
         buffer.add_color(_image(stamp))
     buffer.add_depth(_image(1.0))
     assert not buffer.ready(0.0, True)
+
+
+# --- TransportState: prontidão e ordem /clock x /odom (L-023, sem ROS) ---
+
+def _sample(stamp_s, x_m=0.0):
+    return OdomSample(x_m, 0.0, 0.0, stamp_s)
+
+
+def _image(stamp_s):
+    from robocar.bridge.gazebo import ImageSample
+    return ImageSample(stamp_s, 2, 2, "rgb8", 6, bytes(12))
+
+
+def test_odom_before_the_first_clock_is_dropped_in_sim():
+    from robocar.bridge.ros2 import TransportState
+    state = TransportState(True)
+    state.on_odom(_sample(6.0))
+    assert state.latest_odom() is None
+
+
+def test_odom_after_the_clock_is_stamped_with_the_clock_time():
+    from robocar.bridge.ros2 import TransportState
+    state = TransportState(True)
+    state.on_odom(_sample(6.0))
+    state.on_clock(6.4)
+    state.on_odom(_sample(6.4))
+    assert state.latest_odom().received_s == 6.4
+
+
+def test_sim_is_not_ready_with_only_the_stale_odom_that_preceded_the_clock():
+    """O caso do link_lost na largada: 12 /odom antes do 1º /clock, que pula de 0 para 6,4 s."""
+    from robocar.bridge.ros2 import TransportState
+    state = TransportState(True)
+    for index in range(12):
+        state.on_odom(_sample(5.0 + index * 0.02))
+    state.on_color(_image(6.4))
+    state.on_clock(6.4)
+    assert not state.ready()
+    assert state.wait_ready(0.01) is False
+
+
+def test_sim_is_ready_after_enough_odom_following_clock_and_color():
+    from robocar.bridge.ros2 import READY_ODOM_COUNT, TransportState
+    state = TransportState(True)
+    state.on_clock(6.4)
+    state.on_color(_image(6.4))
+    for index in range(READY_ODOM_COUNT - 1):
+        state.on_odom(_sample(6.4 + index * 0.02))
+    assert not state.ready()
+    state.on_odom(_sample(6.5))
+    assert state.ready()
+    assert state.wait_ready(0.01) is True
+    reading = state.latest_odom()
+    assert state.now_s() - reading.received_s < 0.25
+
+
+def test_sim_needs_the_color_image_even_with_clock_and_odom():
+    from robocar.bridge.ros2 import READY_ODOM_COUNT, TransportState
+    state = TransportState(True)
+    state.on_clock(1.0)
+    for index in range(READY_ODOM_COUNT):
+        state.on_odom(_sample(1.0 + index * 0.02))
+    assert not state.ready()
+    state.on_color(_image(1.0))
+    assert state.ready()
+
+
+def test_real_car_needs_only_the_odom_count_and_uses_the_real_clock():
+    from robocar.bridge.ros2 import READY_ODOM_COUNT, TransportState
+    now = [100.0]
+    state = TransportState(False, lambda: now[0])
+    for index in range(READY_ODOM_COUNT):
+        assert not state.ready()
+        state.on_odom(_sample(index * 0.02))
+    assert state.ready()
+    assert state.latest_odom().received_s == 100.0
+    now[0] = 101.5
+    assert state.now_s() == 101.5
+
+
+def test_wait_ready_unblocks_from_another_thread():
+    import threading
+
+    from robocar.bridge.ros2 import READY_ODOM_COUNT, TransportState
+    state = TransportState(True)
+
+    def feed():
+        state.on_clock(2.0)
+        state.on_color(_image(2.0))
+        for index in range(READY_ODOM_COUNT):
+            state.on_odom(_sample(2.0 + index * 0.02))
+
+    thread = threading.Thread(target=feed)
+    thread.start()
+    assert state.wait_ready(5.0) is True
+    thread.join()
+
+
+def test_backend_reads_fresh_status_right_after_wait_ready_in_the_failing_order(bridge, vehicle):
+    """Reprodução do L-023 com o `Ros2Backend` real sobre o `TransportState`: ordem odom, odom, clock pulando."""
+    from robocar.bridge.ros2 import READY_ODOM_COUNT, TransportState
+
+    class StateTransport:
+        def __init__(self, state):
+            self.state = state
+
+        def publish_cmd(self, linear_m_s, angular_rad_s):
+            pass
+
+        def latest_odom(self):
+            return self.state.latest_odom()
+
+        def now_s(self):
+            return self.state.now_s()
+
+        def close(self):
+            pass
+
+    state = TransportState(True)
+    for index in range(5):
+        state.on_odom(_sample(6.0 + index * 0.02))
+    state.on_color(_image(6.4))
+    state.on_clock(6.4)
+    assert not state.ready()
+    for index in range(READY_ODOM_COUNT):
+        state.on_clock(6.4 + (index + 1) * 0.02)
+        state.on_odom(_sample(6.4 + (index + 1) * 0.02))
+    assert state.ready()
+    backend = Ros2Backend(StateTransport(state), bridge, vehicle, lambda: 0.0, None)
+    assert backend.read_status().odom is not None

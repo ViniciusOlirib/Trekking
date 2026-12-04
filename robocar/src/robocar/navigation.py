@@ -3,8 +3,11 @@
 Sem estimativa própria de posição e sem I/O: recebe a `Pose`, devolve um `DriveCommand` físico.
 Convenção de sinais em `robocar.kinematics`; geometria da arena, pontos de passagem e ganhos em
 `config/navigation.json`. A placa de cada esquina escolhe a saída que dá o caminho mais curto, sem retorno, até
-o próximo ponto de passagem. O guiamento é Stanley sobre o segmento entre a esquina anterior e a atual, mais
-correção de rumo.
+o próximo ponto de passagem. O guiamento é Stanley sobre o segmento entre o ponto de virada anterior e o atual,
+mais correção de rumo.
+
+Faixa da direita (D40): o carro segue o eixo de cada rua deslocado de `largura / 4` à direita do rumo. O ponto de
+virada de uma esquina é o encontro da faixa da direita de chegada com a de saída (no reto, a própria faixa).
 """
 import heapq
 import logging
@@ -68,6 +71,11 @@ def _cardinal_direction(dx_m: float, dy_m: float) -> Heading:
     return (0, 1 if dy_m >= 0 else -1)
 
 
+def _right_of(heading: Heading) -> Heading:
+    """Vetor unitário à direita do rumo cardinal."""
+    return (heading[1], -heading[0])
+
+
 def _maneuver_headings(arrival: Heading) -> dict[Route, Heading]:
     return {Route.STRAIGHT: arrival, Route.LEFT: (-arrival[1], arrival[0]), Route.RIGHT: (arrival[1], -arrival[0])}
 
@@ -106,6 +114,37 @@ class CircuitNavigator:
         self._segment_start_m = (config.start_finish.x_m, config.start_finish.y_m)
 
     @property
+    def aim_point(self) -> tuple[float, float]:
+        """Ponto que o guiamento persegue: o ponto de virada da esquina-alvo, ou a chegada.
+
+        Sem placa aplicada, é o ponto da faixa de chegada no cruzamento (saída em frente).
+        """
+        target = self._target
+        if self._target_is_goal:
+            return (target.x_m, target.y_m)
+        exit_heading = self._pending_exit.heading if self._pending_exit is not None else self._arrival
+        return self.turn_point(target, self._arrival, exit_heading)
+
+    def turn_point(self, corner: Corner, arrival: Heading, exit_heading: Heading) -> tuple[float, float]:
+        """Encontro das faixas da direita de chegada e de saída no cruzamento `corner` (D40)."""
+        node = self._node_of(corner)
+        arrival_offset_m = self._lane_offset_m(node, arrival)
+        right_in = _right_of(arrival)
+        x_m = corner.x_m + arrival_offset_m * right_in[0]
+        y_m = corner.y_m + arrival_offset_m * right_in[1]
+        if exit_heading != arrival:
+            exit_offset_m = self._lane_offset_m(node, exit_heading)
+            right_out = _right_of(exit_heading)
+            x_m += exit_offset_m * right_out[0]
+            y_m += exit_offset_m * right_out[1]
+        return (x_m, y_m)
+
+    def _lane_offset_m(self, node: Node, heading: Heading) -> float:
+        """Deslocamento do centro da faixa da direita ao eixo da rua que passa por `node` com `heading`."""
+        width_m = self._config.street_y_width_m[node[1]] if heading[1] == 0 else self._config.street_x_width_m[node[0]]
+        return width_m / 4
+
+    @property
     def state(self) -> NavState:
         return self._state
 
@@ -127,7 +166,7 @@ class CircuitNavigator:
         self._pending_exit = None
         self._segment_start_m = (pose.x_m, pose.y_m)
         self._state = NavState.DRIVING
-        LOGGER.info("Rota iniciada rumo a %s", self._target.name)
+        LOGGER.info("Rota iniciada rumo a %s, ponto de virada (%.3f, %.3f)", self._target.name, *self.aim_point)
 
     def stop(self) -> None:
         self._state = NavState.IDLE
@@ -164,7 +203,7 @@ class CircuitNavigator:
         if self._state in (NavState.IDLE, NavState.FINISHED):
             return self._stopped_step(pose)
         target = self._target
-        distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
+        distance_m = self._distance_to_aim_m(pose)
         tolerance_m = self._config.goal_tolerance_m if self._target_is_goal else self._config.corner_turn_radius_m
         if distance_m <= tolerance_m:
             if self._target_is_goal or self._pending_exit is None:
@@ -173,13 +212,16 @@ class CircuitNavigator:
                 return NavigationStep(self._state, STOP_COMMAND, target, distance_m, passed)
             passed = self._advance()
             target = self._target
-            distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
+            distance_m = self._distance_to_aim_m(pose)
         self._state = NavState.DRIVING
-        return NavigationStep(self._state, self._guide(pose, target, distance_m), target, distance_m, passed)
+        return NavigationStep(self._state, self._guide(pose, self.aim_point, distance_m), target, distance_m, passed)
+
+    def _distance_to_aim_m(self, pose: Pose) -> float:
+        aim_x, aim_y = self.aim_point
+        return math.hypot(aim_x - pose.x_m, aim_y - pose.y_m)
 
     def _stopped_step(self, pose: Pose) -> NavigationStep:
-        target = self._target
-        return NavigationStep(self._state, STOP_COMMAND, target, math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m))
+        return NavigationStep(self._state, STOP_COMMAND, self._target, self._distance_to_aim_m(pose))
 
     def _advance(self) -> Corner:
         reached = self._target
@@ -187,19 +229,19 @@ class CircuitNavigator:
         if self._waypoint_index < len(waypoints) - 1 and self._is_at(reached, waypoints[self._waypoint_index]):
             self._waypoint_index += 1
         exit_corner = self._pending_exit
-        self._segment_start_m = (reached.x_m, reached.y_m)
+        self._segment_start_m = self.aim_point
         self._target = exit_corner.corner
         self._arrival = exit_corner.heading
         self._target_is_goal = exit_corner.is_goal
         self._pending_exit = None
         self._state = NavState.DRIVING
-        LOGGER.info("Esquina %s deixada para trás", reached.name)
+        LOGGER.info("Esquina %s deixada para trás, próximo ponto de virada (%.3f, %.3f)", reached.name, *self.aim_point)
         return reached
 
-    def _guide(self, pose: Pose, target: Corner, distance_m: float) -> DriveCommand:
+    def _guide(self, pose: Pose, aim_m: tuple[float, float], distance_m: float) -> DriveCommand:
         config = self._config
-        segment_dx = target.x_m - self._segment_start_m[0]
-        segment_dy = target.y_m - self._segment_start_m[1]
+        segment_dx = aim_m[0] - self._segment_start_m[0]
+        segment_dy = aim_m[1] - self._segment_start_m[1]
         if math.hypot(segment_dx, segment_dy) > config.min_segment_length_m and distance_m > config.heading_mode_distance_m:
             path_yaw_rad = math.atan2(segment_dy, segment_dx)
             offset_x = pose.x_m - self._segment_start_m[0]
@@ -208,7 +250,7 @@ class CircuitNavigator:
             correction_rad = math.atan2(-config.k_crosstrack * cross_track_m, config.cross_track_lookahead_m)
             target_heading_rad = normalize_angle_rad(path_yaw_rad + correction_rad)
         else:
-            target_heading_rad = math.atan2(target.y_m - pose.y_m, target.x_m - pose.x_m)
+            target_heading_rad = math.atan2(aim_m[1] - pose.y_m, aim_m[0] - pose.x_m)
         heading_error_rad = normalize_angle_rad(target_heading_rad - pose.yaw_rad)
         steer_rad = self._max_steer_rad * _clamp(config.kp_yaw * heading_error_rad, -1.0, 1.0)
         slow = abs(heading_error_rad) > config.corner_heading_error_rad or distance_m < config.corner_slowdown_radius_m
@@ -238,13 +280,24 @@ class CircuitNavigator:
             if chosen is None or cost_m < costs_m[chosen] - COST_TIE_TOLERANCE_M:
                 chosen = maneuver
         heading = headings[chosen]
-        LOGGER.info("Placa %s em %s rumo a %s: custos %s, saída %s", route.value, corner.name, objective.name,
-                    {maneuver.value: round(cost_m, 3) for maneuver, cost_m in costs_m.items()}, chosen.value)
+        LOGGER.info("Placa %s em %s rumo a %s: custos %s, saída %s, ponto de virada (%.3f, %.3f)", route.value,
+                    corner.name, objective.name, {maneuver.value: round(cost_m, 3) for maneuver, cost_m in costs_m.items()},
+                    chosen.value, *self.turn_point(corner, arrival, heading))
         next_node = (node[0] + heading[0], node[1] + heading[1])
         goal = self._config.waypoints[-1]
         if objective_index == len(self._config.waypoints) - 1 and self._edge_distance_to_m(node, heading, goal) is not None:
-            return _Exit(goal, heading, True)
+            return _Exit(self._goal_in_lane(goal, node, heading), heading, True)
         return _Exit(self._corner_at(next_node), heading, False)
+
+    def _goal_in_lane(self, goal: Corner, node: Node, heading: Heading) -> Corner:
+        """A chegada na faixa da direita do rumo de saída: o ponto do eixo da rua deslocado `largura / 4`."""
+        offset_m = self._lane_offset_m(node, heading)
+        right = _right_of(heading)
+        if heading[1] == 0:
+            axis_y_m = self._config.street_y_m[node[1]]
+            return Corner(goal.name, goal.x_m, axis_y_m + offset_m * right[1])
+        axis_x_m = self._config.street_x_m[node[0]]
+        return Corner(goal.name, axis_x_m + offset_m * right[0], goal.y_m)
 
     def _cost_via_edge_m(self, node: Node, heading: Heading, objective: Corner) -> float:
         to_objective_m = self._edge_distance_to_m(node, heading, objective)
@@ -288,7 +341,10 @@ class CircuitNavigator:
                    + (point.y_m - origin.y_m) * (end.y_m - origin.y_m)) / length_m
         across_m = ((point.x_m - origin.x_m) * (end.y_m - origin.y_m)
                     - (point.y_m - origin.y_m) * (end.x_m - origin.x_m)) / length_m
-        if abs(across_m) > POSITION_TOLERANCE_M or not POSITION_TOLERANCE_M < along_m <= length_m + POSITION_TOLERANCE_M:
+        # o custo da rota segue o eixo (D40): a chegada vale no eixo ou em qualquer das duas faixas da rua
+        lateral_m = abs(across_m)
+        on_street = lateral_m <= POSITION_TOLERANCE_M or abs(lateral_m - self._lane_offset_m(node, heading)) <= POSITION_TOLERANCE_M
+        if not on_street or not POSITION_TOLERANCE_M < along_m <= length_m + POSITION_TOLERANCE_M:
             return None
         return along_m
 
@@ -314,9 +370,17 @@ class CircuitNavigator:
     def _check_waypoints_lie_on_streets(self) -> None:
         waypoints = self._config.waypoints
         for index, waypoint in enumerate(waypoints):
+            crossing_required = index < len(waypoints) - 1
             on_x_street = any(abs(waypoint.x_m - x_m) <= POSITION_TOLERANCE_M for x_m in self._config.street_x_m)
             on_y_street = any(abs(waypoint.y_m - y_m) <= POSITION_TOLERANCE_M for y_m in self._config.street_y_m)
-            crossing_required = index < len(waypoints) - 1
+            if not crossing_required:
+                # a chegada pode ficar no eixo ou no centro de uma faixa da direita
+                on_x_street = on_x_street or any(
+                    abs(abs(waypoint.x_m - x_m) - width_m / 4) <= POSITION_TOLERANCE_M
+                    for x_m, width_m in zip(self._config.street_x_m, self._config.street_x_width_m, strict=True))
+                on_y_street = on_y_street or any(
+                    abs(abs(waypoint.y_m - y_m) - width_m / 4) <= POSITION_TOLERANCE_M
+                    for y_m, width_m in zip(self._config.street_y_m, self._config.street_y_width_m, strict=True))
             if not (on_x_street and on_y_street if crossing_required else on_x_street or on_y_street):
                 raise ValueError(f"ponto de passagem {waypoint.name} fora das ruas"
                                  f"{' (só o último pode ficar no meio de uma rua)' if crossing_required else ''}")

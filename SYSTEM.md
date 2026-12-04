@@ -4,8 +4,8 @@ A visual, plain-language guide to how the system works today, written for the hu
 
 ## 1. Snapshot
 
-- **Does today:** `python -m robocar` tem quatro modos. `mock` (padrão) usa um ESP32 simulado, e `gazebo` roda a missão no Gazebo Harmonic (sem interface gráfica por padrão). Nos dois, o carro espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. A rota é por objetivo: a placa escolhe a saída de cada esquina, e o carro segue até a largada pelo menor caminho. No Gazebo, o detector lê as 6 placas da prova nas 10 esquinas. A percepção roda numa thread própria. `esp32` e `ros2` montam o carro real, mas nunca rodaram com ele, então nada fala com o carro hoje.
-- **Milestone:** M7, rota por objetivo, 10 placas no Gazebo e placas da prova, concluído. Aguarda confirmação do humano.
+- **Does today:** `python -m robocar` tem quatro modos. `mock` (padrão) usa um ESP32 simulado, e `gazebo` roda a missão no Gazebo Harmonic (sem interface gráfica por padrão). Nos dois, o carro espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. A rota é por objetivo: a placa escolhe a saída de cada esquina, e o carro segue até a largada pelo menor caminho. O carro anda pelo centro da faixa da direita de cada rua, não pelo eixo. No Gazebo, o detector lê as 6 placas da prova nas 10 esquinas. A percepção roda numa thread própria. `esp32` e `ros2` montam o carro real, mas nunca rodaram com ele, então nada fala com o carro hoje.
+- **Milestone:** M8, andar na faixa da direita, concluído. Aguarda confirmação do humano.
 
 ## 2. System map
 
@@ -207,7 +207,7 @@ A percepção nunca segura o laço: `step` devolve na hora. Os tempos e o relóg
 
 A pose da missão vem de uma fonte trocável. No `mock` e no `esp32`, são os ticks dos encoders. No `ros2` e no `gazebo`, é a `/odom` ancorada na largada.
 
-**Modo gazebo.** O roteiro `tools/run_gazebo_mission.sh` compila `sim/`, valida o mundo e o URDF, para o daemon do ROS 2 (que esconde tópicos novos), sobe o Gazebo sem tela (com interface, em `--gui`, com o motor de `--gui-engine`, padrão `ogre2`) e o nó de encoders, roda a CLI e grava a pose real do carro. `--signs scripted` usa as placas do roteiro, e `--signs detector` usa o detector real. Depois da missão, confere a verdade de campo: a pose real precisa ficar a até 0,40 m da largada, com erro de odometria de até 0,30 m e folga de 0,02 m do meio-fio. Quem fecha o simulador é o próprio roteiro, que mata o grupo de processos.
+**Modo gazebo.** O roteiro `tools/run_gazebo_mission.sh` compila `sim/`, valida o mundo e o URDF, para o daemon do ROS 2 (que esconde tópicos novos), sobe o Gazebo sem tela (com interface, em `--gui`, com o motor de `--gui-engine`, padrão `ogre2`) e o nó de encoders, roda a CLI e grava a pose real do carro. `--signs scripted` usa as placas do roteiro, e `--signs detector` usa o detector real. Depois da missão, confere a verdade de campo: a pose real precisa ficar a até 0,40 m da largada, com erro de odometria de até 0,30 m, folga de 0,02 m do meio-fio e nenhum trecho do carro passando do eixo da rua fora dos cruzamentos. Quem fecha o simulador é o próprio roteiro, que mata o grupo de processos.
 
 Os dados passam pelos tópicos ROS 2 abaixo. A missão lê `/wheel_odom`, que o nó de encoders calcula a partir das juntas das rodas traseiras. O `/odom` do plugin é cinemático e só serve de diagnóstico.
 
@@ -256,8 +256,8 @@ O contrato de bytes do ESP32 está em `PROJECT.md` 6.1. O contrato ROS 2 do carr
 | Fonte de pose | Interface `PoseProvider`: ticks de encoder (`WheelOdometry`) ou `/odom` ancorado na largada (`OdomPose`) | `robocar/src/robocar/pose.py` |
 | Contrato ROS 2 | O que a `hardware_interface` do carro precisa cumprir: `/cmd_vel` e `/odom` | `robocar/docs/contrato-ros2.md` |
 | Câmera Gazebo | Entrega cor e profundidade do mesmo instante do simulador | `robocar/src/robocar/camera/gazebo.py` |
-| Carro e arena no Gazebo | Carro Ackermann com câmera RGB-D (D435i), arena de 13 × 9 m, semáforo e placas gerados por script | `robocar/sim/`, `robocar/src/robocar/gazebo_harness.py` |
-| Verdade de campo | Confere, depois da missão, a pose real do carro contra a largada, a odometria e o meio-fio | `robocar/src/robocar/gazebo_truth.py` |
+| Carro e arena no Gazebo | Carro Ackermann com câmera RGB-D (D435i), arena de 13 × 9 m, semáforo e placas gerados por script, fora do asfalto, e listras no eixo das ruas | `robocar/sim/`, `robocar/src/robocar/gazebo_harness.py` |
+| Verdade de campo | Confere, depois da missão, a pose real do carro contra a largada, a odometria, o meio-fio e a faixa da direita fora dos cruzamentos | `robocar/src/robocar/gazebo_truth.py` |
 | Roteiro do Gazebo | Compila, sobe o simulador (sem tela, a menos que `--gui`), roda a missão, grava a pose e aplica a verdade de campo | `robocar/tools/run_gazebo_mission.sh` |
 | Calibração da bitola | Mede a bitola efetiva da odometria (D36) no Gazebo, com uma manobra ou com as curvas da missão | `robocar/tools/calibrate_odom_track.py`, `robocar/tools/calibrate_odom_track.sh` |
 | Texturas das placas | Foto oficial das placas da prova, recortada em 6 placas, usada como textura do Gazebo | `robocar/assets/signs/` |
@@ -266,7 +266,7 @@ O contrato de bytes do ESP32 está em `PROJECT.md` 6.1. O contrato ROS 2 do carr
 | Câmera | Entrega quadros de cor e profundidade. RealSense ainda não validada em hardware | `robocar/src/robocar/camera/` |
 | Semáforo de largada | Confirma vermelho, amarelo e verde em ordem. A interface de webcam é separada | `robocar/src/robocar/traffic_light.py`, `traffic_light_cli.py` |
 | Leitor de placas | Detecta a placa em uma imagem e devolve uma rota tipada (`Route`). Lê as 6 placas da prova: 3 de proibição e 3 azuis | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
-| Navegador de esquinas | Guia pela rota até a largada. Cada placa escolhe a saída da esquina; com placa aplicada, passa a esquina sem parar; sem placa, espera | `robocar/src/robocar/navigation.py`, `robocar/config/navigation.json` |
+| Navegador de esquinas | Guia pela rota até a largada, pelo centro da faixa da direita. Cada placa escolhe a saída da esquina; com placa aplicada, passa a esquina sem parar; sem placa, espera | `robocar/src/robocar/navigation.py`, `robocar/config/navigation.json` |
 | Máquina da missão | Dona dos seis estados. Decide quando ler a placa, quando parar, quando terminar e quando entrar em fail-safe. Emite eventos | `robocar/src/robocar/mission/manager.py` |
 | Percepção | Entrega luz ou placa, com a profundidade da placa, a partir da câmera. Entre placas aceitas na mesma imagem, escolhe a mais próxima. Pode rodar em thread própria, sem travar o laço | `robocar/src/robocar/mission/perception.py`, `mission/threaded_perception.py` |
 | Votação de placas | Confirma uma rota com três votos na janela de 1 s, sem repetir a confirmação | `robocar/src/robocar/mission/sign_vote.py` |
@@ -275,7 +275,7 @@ O contrato de bytes do ESP32 está em `PROJECT.md` 6.1. O contrato ROS 2 do carr
 | Montagem da app | Liga as peças de cada modo, roda a missão e faz a limpeza, mesmo com exceção | `robocar/src/robocar/app.py` |
 | Modo offline | Relógio simulado, câmera sintética e roteiro de semáforo e placas | `robocar/src/robocar/offline.py`, `config/scenarios/` |
 | Firmware ESP32 | Referência do contrato. Ainda não fala o protocolo | `robocar/firmware/trekking-firmware-ESP32/` (repositório próprio) |
-| Testes | 650 testes offline (5 puladas), sem câmera, serial, I2C ou ROS, em cerca de 44 s. Inclui a missão ponta a ponta e a CLI. Os testes de integração com ROS 2 e Gazebo são opcionais | `robocar/tests/` |
+| Testes | 706 testes offline (10 pulados), sem câmera, serial, I2C ou ROS, em 46 a 70 s, conforme a carga da máquina. Inclui a missão ponta a ponta e a CLI. Os testes de integração com ROS 2 e Gazebo são opcionais | `robocar/tests/` |
 | Quarentena | Código antigo, sem uso. Saiu do repositório antes do Cycle 5 | `_para_revisar_excluir/` (fora do repositório) |
 
 ## 5. Not real yet
@@ -283,6 +283,7 @@ O contrato de bytes do ESP32 está em `PROJECT.md` 6.1. O contrato ROS 2 do carr
 - **Carro real.** `--mode esp32` e `--mode ros2` estão montados, mas nunca rodaram com o carro. Só `--check-config`, as recusas e os testes com transporte falso foram exercitados. Não há `hardware_interface` neste repositório, então nada publica `/odom` no carro. `L-004`
 - **Firmware.** Não implementa o contrato: não tem protocolo, watchdog, modo de Ackermann nem servo de direção, e os encoders ainda são `float`. Editar exige aprovação. `L-004`
 - **Carro real: valores.** Os três valores que eram `null` em `config/vehicle.json` estão preenchidos com medidas do humano. Base, bitolas e esterço máximo ainda vêm do URDF e precisam de confirmação no carro. A bitola efetiva do carro real (0,168 m) é a geométrica até a calibração na pista. `L-012` resolvido.
+- **Faixa da direita no carro real.** O guiamento usa a faixa em todos os modos, mas só foi medido no Gazebo. A margem de ~0,05 m até o eixo e a folga de 0,021 a 0,032 m ao meio-fio, na curva à direita, ainda não foram medidas na pista. `L-024`
 - **Odometria no Gazebo.** A missão usa `/wheel_odom`. Na curva de 90°, o erro medido foi de 0,028 m, contra a porta de 0,05 m. O `/odom` do plugin não serve para a missão: é cinemático e erra em curva fechada.
 - **Precisão do semáforo com a câmera real.** Não foi medida com a câmera do carro. A latência real da percepção na Raspberry Pi também não. O limite do verde (D32) não foi calibrado na pista com a D435i. `L-009`, `L-018`
 - **Placas com a câmera real.** O detector lê as 6 placas da prova no Gazebo, mas isso não foi medido com a câmera do carro. A escolha da placa mais próxima depende de profundidade válida da D435i. `L-009`
