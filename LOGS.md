@@ -35,3 +35,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - `python -m robocar` roda a missão inteira offline: mock faz 4 esquinas em 36,90 s simulados, saída 0, com percepção em thread e limpeza garantida em qualquer saída. Checklist de pista pronto; `--mode esp32` montado mas não executado. 403 testes em cerca de 32 s.
 - Aceito na revisão 1, sem bloqueios. Parada com câmera travada detectada em 1,70 a 1,80 s com inferência de 0,3 s, sem alarme falso de câmera. Resultado só vale com quadro mais novo (ajuste da revisão 1, registrado no Report).
 - M4 concluído, aguarda confirmação do humano. Emenda D19 aplicada a `PROJECT.md` seção 10; decisões D16–D20 e travas T1–T3 aprovadas. `L-003` resolvido; `L-011` parcial (chaves legadas de `vision.json` removidas); `L-010` atualizado; `L-014` adicionado.
+
+## Cycle 5, Integração Gazebo: arena com semáforo e placas e `--mode gazebo` (2026-12-03)
+
+- A missão roda no Gazebo Harmonic com o mesmo núcleo, com placas roteirizadas (o detector ainda não lê as azuis), e termina em `FINISHED` com 4 esquinas. A pose real fica a 0,35 m da largada, com erro de odometria de até 0,10 m e folga de 0,285 m até o meio-fio. Os 537 testes offline levam cerca de 36 s, sem ROS.
+- Revisão 2 foi retrabalho: a revisão 1 dava `FINISHED` só pela odometria, e o carro batia no meio-fio. A causa era a colisão cilíndrica das rodas, que deixava a curva 4,2% mais aberta; esferas corrigiram. Passou a valer o critério de verdade de campo, com a pose real do Gazebo.
+- M5 concluído, aguarda confirmação do humano. Emenda D27 aplicada ao `PROJECT.md`; D21 a D27 aprovadas. `L-005`, `L-006` e `L-008` resolvidos; `L-015` (placas azuis no YOLO) e `L-016` (fusão da IMU) adicionados.

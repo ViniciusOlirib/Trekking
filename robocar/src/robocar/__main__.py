@@ -1,4 +1,4 @@
-"""CLI da missão: `python -m robocar --mode {mock,esp32}`. Só lê argumentos, instala sinais e imprime o resumo."""
+"""CLI da missão: `python -m robocar --mode {mock,gazebo,esp32}`. Só lê argumentos, instala sinais e imprime o resumo."""
 import argparse
 import logging
 import signal
@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from .app import (
+    DEFAULT_GAZEBO_SCENARIO,
     DEFAULT_SCENARIO,
     EXIT_CONFIG,
     MODES,
@@ -16,6 +17,7 @@ from .app import (
     MissionApp,
     RunSummary,
     build_esp32_app,
+    build_gazebo_app,
     build_mock_app,
     check_config,
     run_app,
@@ -33,11 +35,11 @@ NO_REASON = "-"
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m robocar", description="Missão do carro: semáforo, placas e esquinas.")
-    parser.add_argument("--mode", choices=MODES, default="mock", help="mock: ESP32 simulado; esp32: carro real")
+    parser.add_argument("--mode", choices=MODES, default="mock", help="mock: ESP32 simulado; gazebo: simulador (exige ROS 2 e Gazebo no ar); esp32: carro real")
     parser.add_argument("--check-config", action="store_true", help="valida os JSONs do modo e sai, sem acionar nada")
     parser.add_argument("--time", choices=TIME_MODES, default="real", dest="time_mode",
                         help="real: relógio do sistema; sim: relógio simulado e determinístico (só mock)")
-    parser.add_argument("--scenario", type=Path, help="roteiro do mock (padrão: scenarios/mock_default.json)")
+    parser.add_argument("--scenario", type=Path, help="roteiro do mock ou do gazebo (padrão: scenarios/<modo>_default.json)")
     parser.add_argument("--max-duration-s", type=float, help="limite de tempo da missão, em s")
     parser.add_argument("--config-dir", type=Path, default=CONFIG_DIR, help="pasta dos JSONs")
     parser.add_argument("--yes", action="store_true", help="dispensa a confirmação do modo esp32")
@@ -45,8 +47,8 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.time_mode == "sim" and args.mode != "mock":
         parser.error("--time sim só vale com --mode mock")
-    if args.scenario is not None and args.mode != "mock":
-        parser.error("--scenario só vale com --mode mock")
+    if args.scenario is not None and args.mode not in ("mock", "gazebo"):
+        parser.error("--scenario só vale com --mode mock ou --mode gazebo")
     if args.max_duration_s is not None and not args.max_duration_s > 0:
         parser.error("--max-duration-s deve ser > 0")
     return args
@@ -65,6 +67,9 @@ def _confirmed(args: argparse.Namespace) -> bool:
 def _build_app(args: argparse.Namespace, stop_event: threading.Event) -> MissionApp:
     if args.mode == "esp32":
         return build_esp32_app(args.config_dir, PROJECT_DIR, stop_event, args.max_duration_s)
+    if args.mode == "gazebo":
+        scenario_path = args.scenario or args.config_dir / DEFAULT_GAZEBO_SCENARIO
+        return build_gazebo_app(args.config_dir, PROJECT_DIR, scenario_path, stop_event, args.max_duration_s)
     scenario_path = args.scenario or args.config_dir / DEFAULT_SCENARIO
     return build_mock_app(args.config_dir, scenario_path, args.time_mode, stop_event, args.max_duration_s)
 

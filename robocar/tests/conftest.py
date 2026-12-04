@@ -4,9 +4,11 @@ from robocar.settings import (
     CONFIG_DIR,
     BridgeConfig,
     CameraConfig,
+    GazeboConfig,
     VehicleConfig,
     load_bridge,
     load_camera,
+    load_gazebo,
     load_vehicle,
 )
 
@@ -25,3 +27,8 @@ def bridge() -> BridgeConfig:
 @pytest.fixture
 def camera_config() -> CameraConfig:
     return load_camera(CONFIG_DIR / "camera.json")
+
+
+@pytest.fixture
+def gazebo_config() -> GazeboConfig:
+    return load_gazebo(CONFIG_DIR / "gazebo.json")

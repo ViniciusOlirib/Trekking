@@ -1,67 +1,82 @@
-# DEBRIEF.md: Cycle 4, percepção em thread, `python -m robocar` e missão offline ponta a ponta
+# DEBRIEF.md: Cycle 5, integração Gazebo: arena com semáforo e placas e `--mode gazebo`
 
 The explanation of the last closed cycle, written by the aide (under planner direction) for the human under `POLARIS.md` section 6.5 after the review is accepted. Rewritten at every close. Earlier debriefs are not kept: the history of all cycles is in `LOGS.md`. Natural language at the level of system logic: no code, and part names as they appear in `SYSTEM.md`.
 
 | | |
 |---|---|
 | Closed | 2026-12-03 |
-| Milestone | M4, completed (pending human confirmation) |
+| Milestone | M5, completed (pending human confirmation) |
 
 ## 1. TL;DR
 
-- `python -m robocar --mode mock` roda a missão inteira contra o ESP32 simulado: 4 esquinas em 36,90 s simulados, saída 0.
-- A percepção roda numa thread própria. A inferência de 0,3 s não atrasa o controle, e uma câmera parada é detectada em 1,70 a 1,80 s.
-- Ctrl+C, SIGTERM, exceção ou limite de tempo passam pela mesma limpeza: o carro recebe `STOP_ESTOP` antes de o processo sair.
-- **Não use o carro ainda.** `--mode esp32` está montado, mas nunca rodou. Antes da pista precisam ficar prontos o firmware (`L-004`) e os três valores de `vehicle.json` (`L-012`).
-- Para decidir: confirmar M4. Depois, os dois pré-requisitos acima, e então o checklist de bancada em `robocar/docs/checklist-pista.md`.
+- `python -m robocar --mode gazebo` roda a mesma missão no Gazebo Harmonic, sem interface gráfica: espera o verde, lê as placas, faz 4 esquinas e para na largada.
+- O critério de aceite é a pose real do carro no simulador, não só a odometria. A revisão 1 passou pela odometria e bateu no meio-fio. A causa eram as rodas com colisão cilíndrica, corrigidas na revisão 2.
+- Agora o carro termina a 0,35 m da largada, com folga de 0,285 m do meio-fio, em 3 execuções seguidas.
+- **Limite:** o detector não lê as 3 placas azuis. Com o detector real, a missão para por tempo na primeira esquina.
+- **Decidir:** confirmar M5.
 
 ## 2. What was built
 
-### Entrypoint e modos
+### URDF e câmera RGB-D
 
-`python -m robocar` tem dois modos. `mock` (padrão) roda a missão inteira offline. `esp32` liga o carro real, e só segue depois da confirmação `SIM` ou de `--yes`. Sem terminal interativo, o modo `esp32` recusa. `--check-config` valida os JSONs do modo e sai sem abrir nada, e o modo `esp32` aponta as três chaves de `vehicle.json` que faltam.
+O modelo do carro usa a roda de 32,5 mm, a mesma da configuração. A câmera imita a D435i: 69° de campo, 640 × 480, cor a 30 Hz e profundidade a cerca de 24 Hz. A ponte leva as duas imagens para o ROS. A IMU continua no modelo, mas a missão não a usa.
 
-No `mock`, o tempo pode ser real ou simulado. O simulado é determinístico e roda o teste inteiro em poucos segundos. O real serve para o teste de comportamento sob latência e para o SIGINT e o SIGTERM.
+### Mundo derivado com semáforo e placas
 
-### Montagem e limpeza
+O mundo da missão é gerado por script a partir de um roteiro, e o arquivo gerado fica versionado. Um teste confere que ele bate com o gerado. O `trekking.sdf` original não mudou.
 
-A montagem liga as peças de cada modo, sem abrir hardware antes de validar a configuração. Depois, a missão roda e a limpeza acontece sempre, nesta ordem: o backend manda `STOP_ESTOP`, a percepção é fechada, o backend é fechado. Se uma etapa falhar, as outras ainda rodam.
+- **Semáforo:** três lâmpadas empilhadas. A missão acende uma por vez, na ordem vermelho, amarelo e verde.
+- **Placas:** seis placas, uma por tipo, nas esquinas. As texturas seguem o estilo das placas de trânsito brasileiras. Antes de entrar no mundo, cada textura passa por uma barreira: o detector precisa acertar a classe em três escalas. As três proibições passam. As três placas azuis não passam.
 
-O código de saída diz o desfecho: 0 para missão concluída, 1 para fail-safe por causa de falha, 3 para parada pedida (sinal ou limite de tempo), 2 para configuração ou uso errado, e 4 para exceção. A linha `RESULT` resume o mesmo.
+### Backend, câmera e transporte
 
-### Percepção em thread
+- **Backend Gazebo:** tem a mesma interface do ESP32 simulado. Envia velocidade e esterço convertidos em velocidade linear e taxa de guinada, que é como o plugin Ackermann espera. Lê as juntas das rodas traseiras e as converte em ticks, que alimentam a mesma odometria do ESP32. Sem amostras recentes, declara perda de enlace.
+- **Câmera Gazebo:** entrega cor e profundidade do mesmo instante. Um quadro sem par de profundidade é descartado.
+- **Transporte ROS 2:** única parte que fala com o ROS. Fica atrás de uma interface, o que deixa os testes rodarem com transporte falso. No modo `gazebo`, o relógio da missão é o do simulador. Se o Gazebo para de responder, a missão falha por perda de enlace.
 
-Uma thread captura a câmera sem parar e guarda só o quadro mais recente. Outra roda a inferência, sob pedido, sobre esse quadro. O laço de controle nunca espera pela inferência.
+### Ambiente `.venv` e ROS
 
-Um resultado só vale se já existe um quadro mais novo que ele. Assim, uma câmera parada não é disfarçada por uma leitura antiga. Enquanto a câmera entrega quadros, cada quadro novo vira um sinal de vida, e a missão só registra falha de câmera quando os quadros param de fato.
+Um único `.venv` serve a todos os modos. Com o ROS carregado, o `rclpy` vem do sistema, e numpy e torch vêm do `.venv`. `--check-config --mode gazebo` confere essa combinação. O `rclpy` só é importado quando o modo `gazebo` começa, então os 537 testes offline rodam sem ROS.
 
-### Modo offline
+### Roteiro e verdade de campo
 
-O modo `mock` troca o mundo físico por quatro peças: relógio simulado, câmera sintética, processador que segue um roteiro de semáforo e placas, e um ESP32 simulado cuja física anda sozinha. O roteiro padrão tem o verde aos 1 s e uma placa em cada esquina. O mesmo roteiro cobre os casos de falha: placa com proibição, espera com recuperação e com estouro de tempo, câmera perdida e erro interno.
+`tools/run_gazebo_mission.sh` compila `sim/`, valida o mundo e o URDF, sobe o Gazebo sem tela, roda a missão e grava a pose real do carro. Ao fim, encerra todos os processos do grupo e imprime uma linha `RESULT`.
+
+A verdade de campo compara a pose real com três limites: a distância final da largada (0,40 m), o erro entre odometria e pose real (0,30 m) e a folga do meio-fio (0,02 m). Se um limite falha, o código de saída é 5. Assim, a missão só passa se o carro realmente fizer o percurso.
+
+### Achado: rodas cilíndricas
+
+Com colisores cilíndricos, as rodas apoiavam nas duas bordas e a curva saía 4,2% mais aberta que a geometria pedia. O carro parou contra o meio-fio, a cerca de 1,9 m da largada. A odometria não viu o problema, porque lê as rodas traseiras, que giram na velocidade comandada, mesmo quando deslizam.
+
+Trocar só o colisor por esfera de mesmo raio levou o erro a 0,01%. Atrito, massa e esterço não mudaram. Por isso a verdade de campo entrou como critério: a odometria sozinha não basta.
+
+### Limites
+
+- **Placas azuis:** o detector lê as 3 proibições, mas não lê virar à esquerda, virar à direita nem seguir em frente. Essas placas precisam das imagens oficiais da prova ou de um retreino (`L-015`).
+- **IMU:** a odometria usa só as rodas traseiras. Nas curvas, o rumo estimado deriva e a missão depende da odometria. Fundir a IMU é o caminho para corrigir isso (`L-016`).
 
 ## 3. What differs from the plan
 
-- Um resultado de inferência só é entregue depois de um quadro mais novo. O plano devolvia o resultado assim que ficava pronto, e com a câmera parada isso atrasava a falha para 2,10 s, fora do limite. Com a câmera viva, o custo é de um quadro (cerca de 33 ms).
-- O relógio do modo `real` começa na montagem, e não no relógio do sistema. Os tempos do roteiro e os limites viram relativos ao início, não à hora do computador.
-- No modo `sim`, a câmera entrega um quadro por passo do relógio, e o laço espera a percepção antes e depois de cada passo. Assim cada tick usa um quadro do instante atual. Latência de inferência e câmera parada são recusadas no modo `sim`.
-- O resultado da missão diz `reason=aborted` tanto para Ctrl+C quanto para o limite de tempo. O motivo exato só aparece no log (`L-014`).
-- Os testes do modo `esp32` rodam em processo, com peças falsas. Nenhum teste chama o hardware de verdade.
+- **Placas:** ficam 0,25 m depois da esquina, e não antes. Antes da esquina, a placa saía do campo da câmera na distância de leitura.
+- **Largada:** o carro nasce com o eixo traseiro sobre a origem da odometria. Sem isso, a odometria ficava deslocada em 7,4 cm.
+- **Verdade de campo:** entrou no roteiro como critério. A revisão 1 não tinha esse critério, e a revisão 2 o adicionou.
+- **Ajuste na física:** só a colisão das rodas mudou. Velocidade de curva e navegação ficaram como estavam.
 
 ## 4. What is still open
 
-- `--mode esp32` nunca rodou. A montagem real (I2C, RealSense, detector treinado) não foi exercitada, por regra do projeto.
-- O firmware ainda não implementa o contrato (`L-004`). Sem isso, o carro não se move com o modo `esp32`.
-- Os três valores `null` de `vehicle.json` seguem com o humano (`L-012`). Sem eles, o modo `esp32` recusa a configuração.
-- Precisão do detector de placas e do semáforo, e a latência real da percepção na Raspberry Pi, só se medem na pista (`L-009`).
-- Dois itens do backlog foram tocados sem fechar: `L-010` (tamanho de `settings.py`, leitura pública de JSON para `offline.py`) e `L-011` (chaves legadas de `vision.json` já removidas; a duplicação `largada_chegada` continua).
-- Novo no backlog: `L-014`, distinguir o motivo de parada no `RESULT`.
-- A suíte leva cerca de 32 s, quase tudo em testes de tempo real.
+- **Placas azuis:** o detector não lê as 3 placas azuis, e `--signs detector` termina por tempo na primeira esquina (`L-015`).
+- **Rumo:** a odometria erra até 0,10 m em relação à pose real. A fusão com a IMU é o próximo passo (`L-016`).
+- **Distância final:** a missão declara `FINISHED` pela odometria a cerca de 0,34 m da largada. A pose real fica a 0,35 m, perto do limite de 0,40 m. Mudar isso mexe no núcleo da missão, fora deste ciclo.
+- **Tempo:** com os gravadores de diagnóstico, o tempo do Gazebo anda a cerca de 0,7 do tempo real. Sem eles, marca 1,0.
+- **Carro real:** segue sem teste. Depende do firmware (`L-004`) e dos três valores de `vehicle.json` (`L-012`).
 
 ## 5. Decisions
 
-- **D16. Confirmação no modo `esp32`.** O operador digita `SIM`. `--yes` dispensa, e sem terminal interativo o modo recusa.
-- **D17. Configuração de simulação.** `config/vehicle_sim.json` alimenta o modo `mock` e a fixture dos testes.
-- **D18. Tempo.** `--time real` é o padrão. `--time sim` é determinístico e serve para os testes ponta a ponta.
-- **D19. Emenda ao `PROJECT.md`.** A CLI única substitui `--hardware` e `--dry-run` por `--mode esp32` e `--mode mock`.
-- **D20. Chaves legadas.** `vision.json` só aceita `sign_roi` e `sign_detector`. Chave desconhecida agora é recusada, e não ignorada em silêncio.
-- **Travas T1 a T3.** T1: resultado de uma geração antiga nunca é entregue. T2: a câmera parada é medida pela captura, e a inferência lenta não causa falha falsa. T3: o encerramento tem prazo, threads de fundo não seguram o processo, e a câmera não é fechada enquanto uma thread ainda usa.
+- **D21. Texturas das placas.** Geradas por script, com barreira offline. Imagens oficiais substituem quando houver.
+- **D22. Critério do detector no Gazebo.** `scripted` é obrigatório. `detector` é medido e registrado, e a falha vira item do LATER.
+- **D23. Odometria no Gazebo.** Usa as juntas das rodas traseiras, como o ESP32. O `/odom` do plugin é só diagnóstico.
+- **D24. Relógio.** A missão segue o `/clock` do simulador, com guarda de tempo real.
+- **D25. `.venv` e ROS.** Um único `.venv`, com ROS carregado só no modo `gazebo`.
+- **D26. Mundo derivado.** Gerado por script, versionado, com teste de igualdade.
+- **D27. Emenda ao `PROJECT.md`.** `GazeboBackend` usa `/cmd_vel`, `/joint_states` e `/clock`. A malha fechada usa a odometria de rodas.
+- **Revisão 2.** Critério de verdade de campo (A16 a A19), com esferas nas rodas.

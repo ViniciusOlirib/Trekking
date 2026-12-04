@@ -1,9 +1,11 @@
-"""Montagem e execução da missão: modo `mock` (offline) e modo `esp32` (hardware real).
+"""Montagem e execução da missão: modos `mock` (offline), `gazebo` (simulador) e `esp32` (hardware real).
 
 `run_app` é o único dono da limpeza: qualquer saída, normal, por exceção ou por pedido de parada,
 envia `stop()` (`STOP_ESTOP`), encerra a percepção e fecha o backend.
 """
+import importlib
 import logging
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -12,7 +14,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .bridge.backend import RobotBackend
+from .bridge.gazebo import GazeboBackend, RosGazeboTransport
 from .bridge.mock_esp32 import FreeRunningMockEsp32Backend, MockEsp32Device
+from .camera.gazebo import GazeboCamera
+from .gazebo_harness import (
+    ScriptedSignDetector,
+    SignSource,
+    TrafficLightSequencer,
+    load_gazebo_scenario,
+    run_gz_command,
+)
 from .mission.manager import FailsafeReason, MissionManager, MissionState
 from .mission.perception import DetectorProcessor
 from .mission.runner import MissionRunner
@@ -33,6 +44,7 @@ from .settings import (
     check_mission_compatibility,
     load_bridge,
     load_camera,
+    load_gazebo,
     load_mission,
     load_navigation,
     load_traffic_light,
@@ -44,10 +56,13 @@ from .traffic_light import TrafficLightDetector
 
 LOGGER = logging.getLogger(__name__)
 
-MODES = ("mock", "esp32")
+MODES = ("mock", "esp32", "gazebo")
 TIME_MODES = ("real", "sim")
-VEHICLE_FILE = {"mock": "vehicle_sim.json", "esp32": "vehicle.json"}
+VEHICLE_FILE = {"mock": "vehicle_sim.json", "esp32": "vehicle.json", "gazebo": "vehicle_sim.json"}
 DEFAULT_SCENARIO = Path("scenarios") / "mock_default.json"
+DEFAULT_GAZEBO_SCENARIO = Path("scenarios") / "gazebo_default.json"
+GAZEBO_FILE = "gazebo.json"
+RCLPY_MISSING = "rclpy indisponível: rode `source /opt/ros/jazzy/setup.bash` e instale requirements-gazebo.txt"
 PROJECT_DIR = CONFIG_DIR.parent
 SIM_FRAMES_PER_CONTROL_PERIOD = 2
 
@@ -73,7 +88,10 @@ class RunSummary:
 
 @dataclass(frozen=True)
 class MissionApp:
-    """Tudo montado e nada rodando. `max_duration_s` vazio significa sem limite de tempo."""
+    """Tudo montado e nada rodando. `max_duration_s` vazio significa sem limite de tempo.
+
+    `on_start(now_s)` roda uma vez depois da percepção iniciar e `on_stop()` na limpeza, antes do `stop()` do backend.
+    """
     manager: MissionManager
     runner: MissionRunner
     backend: RobotBackend
@@ -81,6 +99,8 @@ class MissionApp:
     clock: Callable[[], float]
     device: MockEsp32Device | None
     max_duration_s: float | None
+    on_start: Callable[[float], None] | None = None
+    on_stop: Callable[[], None] | None = None
 
 
 @dataclass(frozen=True)
@@ -120,7 +140,29 @@ def check_config(mode: str, config_dir: Path, project_dir: Path) -> list[str]:
     if mode == "mock":
         load_scenario(config_dir / DEFAULT_SCENARIO)
         files.append(DEFAULT_SCENARIO.as_posix())
-    return [f"{name} OK" for name in files]
+    if mode == "gazebo":
+        load_gazebo(config_dir / GAZEBO_FILE)
+        load_gazebo_scenario(config_dir / DEFAULT_GAZEBO_SCENARIO)
+        files += [GAZEBO_FILE, DEFAULT_GAZEBO_SCENARIO.as_posix()]
+    lines = [f"{name} OK" for name in files]
+    return lines + _gazebo_environment() if mode == "gazebo" else lines
+
+
+def _gazebo_environment() -> list[str]:
+    """Versões e caminhos de `numpy`, `torch` e `rclpy`; exige `rclpy` e os pacotes do `.venv` (sem sombra do ROS)."""
+    try:
+        rclpy = importlib.import_module("rclpy")
+    except ImportError as exc:
+        raise ConfigError(RCLPY_MISSING) from exc
+    lines = []
+    for name in ("numpy", "torch"):
+        module = importlib.import_module(name)
+        if not str(Path(module.__file__).resolve()).startswith(str(Path(sys.prefix).resolve())):
+            raise ConfigError(f"{name} vem de {module.__file__}, fora do ambiente virtual {sys.prefix}: "
+                              "o PYTHONPATH do ROS está sombreando o .venv")
+        lines.append(f"{name} {module.__version__} {module.__file__}")
+    lines.append(f"rclpy {rclpy.__file__}")
+    return lines
 
 
 def build_mock_app(config_dir: Path, scenario_path: Path, time_mode: str, stop_event: threading.Event,
@@ -157,6 +199,56 @@ def build_mock_app(config_dir: Path, scenario_path: Path, time_mode: str, stop_e
     runner = MissionRunner(manager, backend.command_period_s, clock, sleep)
     return MissionApp(manager, runner, backend, perception, clock, backend.device,
                       max_duration_s or scenario.max_duration_s)
+
+
+def build_gazebo_app(config_dir: Path, project_dir: Path, scenario_path: Path, stop_event: threading.Event,
+                     max_duration_s: float | None = None) -> MissionApp:
+    """Missão no Gazebo: o mesmo núcleo do `mock`, com juntas das rodas como encoders e câmera do simulador.
+
+    Exige o ROS 2 carregado e o Gazebo no ar (`tools/run_gazebo_mission.sh`). Relógio e `sleep` seguem o tempo
+    simulado (`/clock`). `max_duration_s` sobrepõe o do roteiro. Se a montagem falha no meio, o transporte é
+    fechado antes de propagar.
+    """
+    configs = _load_configs("gazebo", config_dir)
+    gazebo = load_gazebo(config_dir / GAZEBO_FILE)
+    scenario = load_gazebo_scenario(scenario_path)
+    detector = None
+    if scenario.sign_source is SignSource.DETECTOR:
+        detector = build_sign_detector(configs.vision, project_dir)
+    detector_confidence = detector.confidence if detector else resolve_detector_confidence(configs.vision, project_dir)
+    check_mission_compatibility(configs.mission, configs.navigation, detector_confidence)
+    navigator = CircuitNavigator(configs.navigation, configs.vehicle)
+    start = configs.navigation.start_finish
+    odometry = WheelOdometry(configs.vehicle, Pose(start.x_m, start.y_m, start.yaw_rad))
+    with ExitStack() as opened:
+        try:
+            transport = RosGazeboTransport(gazebo)
+        except ImportError as exc:
+            raise ConfigError(RCLPY_MISSING) from exc
+        opened.callback(transport.close)
+        transport.wait_ready(gazebo.startup_timeout_real_s)
+        backend = GazeboBackend(transport, gazebo, configs.bridge, configs.vehicle, time.monotonic)
+        camera = GazeboCamera(transport, configs.camera)
+        if detector is None:
+            detector = ScriptedSignDetector(scenario, lambda: navigator.target, lambda: odometry.pose,
+                                            (configs.mission.sign_window_min_m, configs.mission.sign_window_max_m),
+                                            configs.vehicle.wheelbase_m)
+        processor = DetectorProcessor(TrafficLightDetector(configs.traffic_light), detector, configs.camera)
+        clock = transport.now_s
+        perception = ThreadedPerception(camera, processor, clock, configs.mission.perception_join_timeout_s)
+        sequencer = TrafficLightSequencer(scenario.traffic_light, gazebo.world_name, transport.wait_until,
+                                          run_gz_command)
+
+        def sleep(dt_s: float) -> None:
+            transport.wait_until(clock() + dt_s, dt_s + gazebo.link_timeout_real_s)
+
+        manager = MissionManager(configs.mission, backend, odometry, navigator, perception, start,
+                                 backend.command_period_s)
+        runner = MissionRunner(manager, backend.command_period_s, clock, sleep)
+        app = MissionApp(manager, runner, backend, perception, clock, None,
+                         max_duration_s or scenario.max_duration_s, sequencer.start, sequencer.stop)
+        opened.pop_all()
+    return app
 
 
 def _sim_sleep(clock: SimClock, perception: ThreadedPerception, timeout_s: float) -> Callable[[float], None]:
@@ -223,11 +315,15 @@ def run_app(app: MissionApp, should_stop: Callable[[], str | None]) -> RunSummar
     crashed = False
     try:
         app.perception.start()
+        if app.on_start is not None:
+            app.on_start(start_s)
         app.runner.run(stop_reason)
     except Exception:
         LOGGER.exception("A missão terminou por exceção")
         crashed = True
     finally:
+        if app.on_stop is not None:
+            _run_cleanup("encerramento do auxiliar de simulação", app.on_stop)
         _run_cleanup("stop()", app.backend.stop)
         _run_cleanup("encerramento da percepção", lambda: _close_perception(app.perception))
         _run_cleanup("fechamento do backend", app.backend.close)

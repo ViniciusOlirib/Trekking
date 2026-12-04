@@ -1,0 +1,290 @@
+<?xml version="1.0" ?>
+<sdf version="1.8">
+  <world name="trekking_mission">
+    <physics name="1ms" type="ignored">
+      <max_step_size>0.001</max_step_size>
+      <real_time_factor>1.0</real_time_factor>
+    </physics>
+
+    <!-- Plugins required by Gazebo Sim -->
+    <plugin
+      filename="gz-sim-physics-system"
+      name="gz::sim::systems::Physics">
+    </plugin>
+    <plugin
+      filename="gz-sim-user-commands-system"
+      name="gz::sim::systems::UserCommands">
+    </plugin>
+    <plugin
+      filename="gz-sim-scene-broadcaster-system"
+      name="gz::sim::systems::SceneBroadcaster">
+    </plugin>
+
+    <!-- Global light source -->
+    <light type="directional" name="sun">
+      <cast_shadows>true</cast_shadows>
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.85 0.85 0.85 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <attenuation>
+        <range>1000</range>
+        <constant>0.9</constant>
+        <linear>0.01</linear>
+        <quadratic>0.001</quadratic>
+      </attenuation>
+      <direction>-0.3 0.2 -0.9</direction>
+    </light>
+
+    <!-- Base externa do ambiente -->
+    <model name="ground_plane">
+      <static>true</static>
+      <link name="link">
+        <collision name="collision">
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>30 20</size>
+            </plane>
+          </geometry>
+        </collision>
+        <visual name="visual_floor">
+          <pose>0 0 -0.002 0 0 0</pose>
+          <geometry>
+            <plane>
+              <normal>0 0 1</normal>
+              <size>30 20</size>
+            </plane>
+          </geometry>
+          <material>
+            <ambient>0.75 0.75 0.75 1</ambient>
+            <diffuse>0.75 0.75 0.75 1</diffuse>
+          </material>
+        </visual>
+      </link>
+    </model>
+
+    <!-- ================================================================= -->
+    <!-- PISTA MINI-CIDADE ROBOCAR RACE 2026 (13.0 m x 9.0 m)              -->
+    <!-- ================================================================= -->
+    <model name="minicidade_asfalto">
+      <static>true</static>
+      <pose>0 0 0 0 0 0</pose>
+      <link name="link">
+        <!-- Carpete cinza-escuro/preto 13.0m x 9.0m -->
+        <visual name="carpete_asfalto">
+          <pose>0 0 0.001 0 0 0</pose>
+          <geometry>
+            <box><size>13.0 9.0 0.002</size></box>
+          </geometry>
+          <material>
+            <ambient>0.18 0.18 0.19 1</ambient>
+            <diffuse>0.22 0.22 0.24 1</diffuse>
+          </material>
+        </visual>
+
+        <!-- Linhas brancas de delimitação externa (13.0m x 9.0m) -->
+        <visual name="borda_norte">
+          <pose>0 4.49 0.0025 0 0 0</pose>
+          <geometry><box><size>13.0 0.02 0.001</size></box></geometry>
+          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+        </visual>
+        <visual name="borda_sul">
+          <pose>0 -4.49 0.0025 0 0 0</pose>
+          <geometry><box><size>13.0 0.02 0.001</size></box></geometry>
+          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+        </visual>
+        <visual name="borda_oeste">
+          <pose>-6.49 0 0.0025 0 0 0</pose>
+          <geometry><box><size>0.02 9.0 0.001</size></box></geometry>
+          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+        </visual>
+        <visual name="borda_leste">
+          <pose>6.49 0 0.0025 0 0 0</pose>
+          <geometry><box><size>0.02 9.0 0.001</size></box></geometry>
+          <material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse></material>
+        </visual>
+
+        <!-- 4 Quarteirões (4.0m x 2.0m cada, altura de calçada 2 cm) -->
+        <collision name="col_quarteirao_nw">
+          <pose>-3.50 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_quarteirao_nw">
+          <pose>-3.50 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.48 0.28 0.18 1</ambient><diffuse>0.55 0.32 0.20 1</diffuse></material>
+        </visual>
+
+        <collision name="col_quarteirao_ne">
+          <pose>3.50 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_quarteirao_ne">
+          <pose>3.50 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.48 0.28 0.18 1</ambient><diffuse>0.55 0.32 0.20 1</diffuse></material>
+        </visual>
+
+        <collision name="col_quarteirao_sw">
+          <pose>-3.50 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_quarteirao_sw">
+          <pose>-3.50 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.48 0.28 0.18 1</ambient><diffuse>0.55 0.32 0.20 1</diffuse></material>
+        </visual>
+
+        <collision name="col_quarteirao_se">
+          <pose>3.50 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_quarteirao_se">
+          <pose>3.50 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.48 0.28 0.18 1</ambient><diffuse>0.55 0.32 0.20 1</diffuse></material>
+        </visual>
+
+        <!-- Canteiros Centrais Verdes -->
+        <collision name="col_canteiro_norte">
+          <pose>0.0 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>1.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_canteiro_norte">
+          <pose>0.0 2.50 0.01 0 0 0</pose>
+          <geometry><box><size>1.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.20 0.38 0.15 1</ambient><diffuse>0.25 0.45 0.18 1</diffuse></material>
+        </visual>
+
+        <collision name="col_canteiro_sul">
+          <pose>0.0 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>1.0 2.0 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_canteiro_sul">
+          <pose>0.0 -2.50 0.01 0 0 0</pose>
+          <geometry><box><size>1.0 2.0 0.02</size></box></geometry>
+          <material><ambient>0.20 0.38 0.15 1</ambient><diffuse>0.25 0.45 0.18 1</diffuse></material>
+        </visual>
+
+        <collision name="col_canteiro_oeste">
+          <pose>-3.50 0.0 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 1.4 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_canteiro_oeste">
+          <pose>-3.50 0.0 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 1.4 0.02</size></box></geometry>
+          <material><ambient>0.20 0.38 0.15 1</ambient><diffuse>0.25 0.45 0.18 1</diffuse></material>
+        </visual>
+
+        <collision name="col_canteiro_leste">
+          <pose>3.50 0.0 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 1.4 0.02</size></box></geometry>
+        </collision>
+        <visual name="vis_canteiro_leste">
+          <pose>3.50 0.0 0.01 0 0 0</pose>
+          <geometry><box><size>4.0 1.4 0.02</size></box></geometry>
+          <material><ambient>0.20 0.38 0.15 1</ambient><diffuse>0.25 0.45 0.18 1</diffuse></material>
+        </visual>
+
+        <!-- Rotatória Central "Fatec" (Ø 1.40m -> raio 0.70m, deixando 80cm de pista em volta) -->
+        <collision name="col_rotatoria_fatec">
+          <pose>0.0 0.0 0.25 0 0 0</pose>
+          <geometry><cylinder><radius>0.70</radius><length>0.50</length></cylinder></geometry>
+        </collision>
+        <visual name="vis_rotatoria_fatec">
+          <pose>0.0 0.0 0.25 0 0 0</pose>
+          <geometry><cylinder><radius>0.70</radius><length>0.50</length></cylinder></geometry>
+          <material><ambient>0.85 0.85 0.85 1</ambient><diffuse>0.90 0.90 0.90 1</diffuse></material>
+        </visual>
+
+        <!-- Faixa de Largada / Chegada em (3.50, 4.00) -->
+        <visual name="faixa_largada_chegada">
+          <pose>3.50 4.00 0.003 0 0 0</pose>
+          <geometry><box><size>0.12 1.00 0.001</size></box></geometry>
+          <material><ambient>1.0 1.0 1.0 1</ambient><diffuse>1.0 1.0 1.0 1</diffuse></material>
+        </visual>
+
+        <!-- Marcadores de Waypoints nas Esquinas da Rota Master -->
+        <visual name="wp_esquina_1">
+          <pose>-1.00 4.00 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+        <visual name="wp_esquina_2">
+          <pose>-1.00 1.10 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+        <visual name="wp_esquina_3">
+          <pose>6.00 1.10 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+        <visual name="wp_esquina_4">
+          <pose>6.00 -1.10 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+        <visual name="wp_esquina_5">
+          <pose>-6.00 -1.10 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+        <visual name="wp_esquina_6">
+          <pose>-6.00 4.00 0.003 0 0 0</pose>
+          <geometry><cylinder><radius>0.12</radius><length>0.002</length></cylinder></geometry>
+          <material><ambient>1.0 0.85 0.0 1</ambient><diffuse>1.0 0.85 0.0 1</diffuse></material>
+        </visual>
+      </link>
+    </model>
+
+  
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu"/>
+
+    <!-- Gerado por robocar.gazebo_harness: semáforo e placas do roteiro -->
+    <include>
+      <uri>model://semaforo_largada</uri>
+      <name>semaforo_largada</name>
+      <pose>2.0000 4.4000 0.0000 0.0000 0.0000 0.0000</pose>
+    </include>
+    <include>
+      <uri>model://lamp_lit_red</uri>
+      <name>lamp_lit_red</name>
+      <pose>2.0000 4.4000 -1.0000 0.0000 0.0000 0.0000</pose>
+    </include>
+    <include>
+      <uri>model://lamp_lit_yellow</uri>
+      <name>lamp_lit_yellow</name>
+      <pose>2.0000 4.4000 -1.0000 0.0000 0.0000 0.0000</pose>
+    </include>
+    <include>
+      <uri>model://lamp_lit_green</uri>
+      <name>lamp_lit_green</name>
+      <pose>2.0000 4.4000 -1.0000 0.0000 0.0000 0.0000</pose>
+    </include>
+    <include>
+      <uri>model://placa_left</uri>
+      <name>placa_1</name>
+      <pose>-1.2500 4.3000 0.0000 0.0000 0.0000 0.0000</pose>
+    </include>
+    <include>
+      <uri>model://placa_left</uri>
+      <name>placa_2</name>
+      <pose>-1.3000 0.8500 0.0000 0.0000 0.0000 1.5708</pose>
+    </include>
+    <include>
+      <uri>model://placa_left</uri>
+      <name>placa_3</name>
+      <pose>1.2500 0.8000 0.0000 0.0000 0.0000 3.1416</pose>
+    </include>
+    <include>
+      <uri>model://placa_right</uri>
+      <name>placa_4</name>
+      <pose>1.3000 4.2500 0.0000 0.0000 0.0000 -1.5708</pose>
+    </include>
+
+  </world>
+</sdf>

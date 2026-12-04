@@ -4,8 +4,8 @@ A visual, plain-language guide to how the system works today, written for the hu
 
 ## 1. Snapshot
 
-- **Does today:** `python -m robocar` roda a missão inteira offline: espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. A percepção roda numa thread própria, e cada comando vira bytes do protocolo I2C, com CRC e watchdog, que um ESP32 simulado recebe. Nada fala com o carro real.
-- **Milestone:** M4, missão offline ponta a ponta, concluído. Aguarda confirmação do humano.
+- **Does today:** `python -m robocar` roda a missão inteira em dois modos sem hardware. `mock` (padrão) usa um ESP32 simulado, e `gazebo` roda a mesma missão no Gazebo Harmonic, sem interface gráfica. Nos dois, o carro espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. A percepção roda numa thread própria. Nada fala com o carro real.
+- **Milestone:** M5, missão no Gazebo, concluído. Aguarda confirmação do humano.
 
 ## 2. System map
 
@@ -40,9 +40,27 @@ flowchart LR
   be -.->|"I2C, sem teste em hardware"| real
 ```
 
+**Modo gazebo:** o mesmo núcleo, com outro backend e outra câmera. O núcleo não sabe qual simulador está do outro lado.
+
+```mermaid
+flowchart LR
+  nucleo["Núcleo: missão, odometria, percepção"]
+  subgraph ad["Adaptadores Gazebo"]
+    gbk["Backend Gazebo"]
+    gcam["Câmera Gazebo"]
+    tr["Transporte ROS 2"]
+  end
+  gz(["Gazebo Harmonic: carro e arena"])
+  nucleo -->|"envia comando a"| gbk
+  nucleo -->|"pede quadro a"| gcam
+  gbk -->|"publica velocidade em"| tr
+  gcam -->|"lê imagens de"| tr
+  tr <-->|"troca tópicos com"| gz
+```
+
 ## 3. Key flows
 
-Os fluxos rodam hoje, offline. Nenhum deles comanda o carro real.
+Os fluxos rodam hoje, offline ou no Gazebo. Nenhum deles comanda o carro real.
 
 ### 3.1 Estados da missão
 
@@ -69,7 +87,7 @@ stateDiagram-v2
   FAILSAFE --> [*]
 ```
 
-A placa só é lida numa janela de 0,8 a 2,5 m antes da esquina, e precisa de três votos para a mesma rota numa janela de 1 s. Com a placa confirmada antes da esquina, a curva é contínua e o carro não para. Sem placa, o carro para e espera até 5 s. Depois disso, `FAILSAFE`. A missão termina quando passa por três esquinas e fica a 0,35 m da largada.
+A placa só é lida numa janela de 0,8 a 2,5 m antes da esquina, e precisa de três votos para a mesma rota numa janela de 1 s. Com a placa confirmada antes da esquina, a curva é contínua e o carro não para. Sem placa, o carro para e espera até 5 s. Depois disso, `FAILSAFE`. A missão termina ao chegar à largada, depois de pelo menos três esquinas (quatro no roteiro padrão). Pela odometria, a chegada vale com tolerância de 0,35 m.
 
 ### 3.2 Ciclo de controle a 50 Hz
 
@@ -99,7 +117,7 @@ sequenceDiagram
   end
 ```
 
-Entre o verde e a chegada, o carro só para nas esquinas sem placa. O comando sai limitado aos limites do veículo, e o backend recusa valores fora deles como última barreira. O mesmo laço roda em tempo real (`--time real`) e em tempo simulado (`--time sim`).
+Entre o verde e a chegada, o carro só para nas esquinas sem placa. O comando sai limitado aos limites do veículo, e o backend recusa valores fora deles como última barreira. O mesmo laço roda em tempo real (`--time real`) e em tempo simulado (`--time sim`). No modo `gazebo`, o backend Gazebo entra no lugar do backend I2C, e o relógio é o do simulador.
 
 ### 3.3 Troca I2C com CRC e watchdog
 
@@ -143,9 +161,9 @@ Se passar mais de 30 s entre duas etapas, ou se a tecla R for pressionada, a seq
 
 ### 3.5 Execução: CLI, montagem e encerramento
 
-`python -m robocar` tem dois modos. `mock` (padrão) liga a missão ao ESP32 simulado, com câmera e semáforo/placas vindos de um roteiro. `esp32` liga o carro real, e pede a confirmação `SIM` (ou `--yes`). `--check-config` valida os JSONs do modo e sai, sem abrir hardware.
+`python -m robocar` tem três modos. `mock` (padrão) liga a missão ao ESP32 simulado, com câmera e semáforo/placas vindos de um roteiro. `gazebo` liga a missão ao simulador, e exige o ROS 2 carregado e o Gazebo no ar. `esp32` liga o carro real, e pede a confirmação `SIM` (ou `--yes`). `--check-config` valida os JSONs do modo e sai, sem abrir hardware.
 
-No `mock`, `--time real` usa o relógio do sistema, e `--time sim` usa um relógio simulado, que só anda quando o laço manda. O `sim` é determinístico e não tem latência de inferência.
+No `mock`, `--time real` usa o relógio do sistema, e `--time sim` usa um relógio simulado, que só anda quando o laço manda. O `sim` é determinístico e não tem latência de inferência. No `gazebo`, o relógio segue o `/clock` do simulador, e `--time sim` é recusado.
 
 Ao fim, a linha `RESULT` resume a execução e o código de saída diz o desfecho:
 
@@ -156,6 +174,7 @@ Ao fim, a linha `RESULT` resume a execução e o código de saída diz o desfech
 | 2 | Configuração inválida ou uso incorreto da CLI |
 | 3 | Parada pedida: Ctrl+C, SIGTERM ou limite de tempo |
 | 4 | Exceção não tratada no laço |
+| 5 | Só no roteiro do Gazebo: a missão terminou, mas a pose real do carro violou um limite |
 
 Qualquer saída, inclusive exceção, passa pela mesma limpeza, nesta ordem: `stop()` no backend (manda `STOP_ESTOP`), fecha a percepção, fecha o backend. Cada passo roda mesmo se o anterior falhar.
 
@@ -169,7 +188,7 @@ flowchart LR
     cap["Captura: câmera"]
     inf["Inferência: detectores"]
   end
-  backend["Backend: ESP32 simulado ou real"]
+  backend["Backend: ESP32 simulado, real ou Gazebo"]
   cli -->|"monta e chama"| app
   app -->|"roda"| runner
   runner -->|"tick a cada 20 ms"| manager
@@ -180,6 +199,18 @@ flowchart LR
 ```
 
 A percepção nunca segura o laço: `step` devolve na hora. Os tempos e o relógio ficam fora da missão, injetados pela montagem.
+
+**Modo gazebo.** O roteiro `tools/run_gazebo_mission.sh` compila `sim/`, valida o mundo e o URDF, sobe o Gazebo sem tela, roda a CLI e grava a pose real do carro. Depois da missão, confere a verdade de campo: a pose real precisa ficar a até 0,40 m da largada, com erro de odometria de até 0,30 m e folga de 0,02 m do meio-fio. Quem fecha o simulador é o próprio roteiro, que mata o grupo de processos.
+
+Os dados passam pelos tópicos ROS 2 abaixo. O `/odom` do plugin só serve de diagnóstico: a odometria da missão lê as juntas.
+
+| Tópico ou serviço | Sentido | Para quê |
+|---|---|---|
+| `/cmd_vel` | robocar → Gazebo | velocidade linear e taxa de guinada; o plugin Ackermann converte em esterço |
+| `/joint_states` | Gazebo → robocar | posição das rodas traseiras, convertida em ticks para a odometria |
+| `/clock` | Gazebo → robocar | tempo do simulador, usado pelos timeouts e pelo laço |
+| `/camera/color/image_raw` e `/camera/depth/image_raw` | Gazebo → robocar | quadros RGB-D da câmera simulada |
+| serviço `set_pose` | robocar → Gazebo | acende as lâmpadas do semáforo, na ordem de largada |
 
 ### 3.6 Percepção em threads
 
@@ -198,8 +229,7 @@ Sem carro, `--mode mock` roda a missão contra quatro peças que substituem o mu
 - **Processador roteirizado** (`ScenarioProcessor`): responde verde e placas como o roteiro manda, com latência opcional.
 - **ESP32 simulado com física própria** (`FreeRunningMockEsp32Backend`): a física anda sozinha entre as leituras de status, então o mock não precisa de avanço manual.
 
-O roteiro padrão (`config/scenarios/mock_default.json`) tem o verde aos 1 s e uma placa em cada uma das quatro esquinas.
-
+O roteiro padrão (`config/scenarios/mock_default.json`) tem o verde aos 1 s e uma placa em cada uma das quatro esquinas. O modo `gazebo` substitui essas quatro peças pelo simulador, e usa `config/scenarios/gazebo_default.json`.
 
 ## 4. Parts at a glance
 
@@ -207,33 +237,38 @@ O contrato de bytes com o carro está em `PROJECT.md` 6.1.
 
 | Part | What it does | Where it lives |
 |---|---|---|
-| Configurações | Carrega e valida os JSON de `config/`, inclusive `mission.json`. Recusa chave ausente, desconhecida ou `null`, e checa a compatibilidade entre missão, navegação e detector | `robocar/src/robocar/settings.py`, `robocar/config/` |
+| Configurações | Carrega e valida os JSON de `config/`, inclusive `mission.json` e `gazebo.json`. Recusa chave ausente, desconhecida ou `null`, e checa a compatibilidade entre missão, navegação e detector | `robocar/src/robocar/settings.py`, `robocar/config/` |
 | Codec da ponte | Monta e lê os pacotes de 11 e 13 bytes com CRC-8. Única implementação do formato | `robocar/src/robocar/bridge/protocol.py` |
 | Backend I2C | Envia comandos, lê status e detecta perda de enlace. Único módulo que importa `smbus2` | `robocar/src/robocar/bridge/backend.py`, `bridge/esp32_i2c.py` |
 | ESP32 simulado | Dispositivo em bytes, com watchdog e ticks de encoder. Usa o mesmo backend I2C | `robocar/src/robocar/bridge/mock_esp32.py` |
+| Backend Gazebo | Converte o comando em velocidade e taxa de guinada, e as juntas traseiras em ticks. Declara perda de enlace se o simulador para | `robocar/src/robocar/bridge/gazebo.py` |
+| Transporte ROS 2 | Única peça que fala com o ROS 2: publica `/cmd_vel` e lê `/clock`, juntas e imagens. Importado só ao iniciar o modo `gazebo` | `robocar/src/robocar/bridge/gazebo.py` |
+| Câmera Gazebo | Entrega cor e profundidade do mesmo instante do simulador | `robocar/src/robocar/camera/gazebo.py` |
+| Carro e arena no Gazebo | Carro Ackermann com câmera RGB-D (D435i), arena de 13 × 9 m, semáforo e placas gerados por script | `robocar/sim/`, `robocar/src/robocar/gazebo_harness.py` |
+| Verdade de campo | Confere, depois da missão, a pose real do carro contra a largada, a odometria e o meio-fio | `robocar/src/robocar/gazebo_truth.py` |
+| Roteiro do Gazebo | Compila, sobe o simulador sem tela, roda a missão, grava a pose e aplica a verdade de campo | `robocar/tools/run_gazebo_mission.sh` |
 | Cinemática | Converte velocidade e esterço nas rodas traseiras, com a convenção de sinais do projeto | `robocar/src/robocar/kinematics.py` |
 | Odometria | Integra os ticks dos encoders em pose (x, y, yaw) | `robocar/src/robocar/odometry.py` |
 | Câmera | Entrega quadros de cor e profundidade. RealSense ainda não validada em hardware | `robocar/src/robocar/camera/` |
 | Semáforo de largada | Confirma vermelho, amarelo e verde em ordem. A interface de webcam é separada | `robocar/src/robocar/traffic_light.py`, `traffic_light_cli.py` |
-| Leitor de placas | Detecta a placa em uma imagem e devolve uma rota tipada (`Route`) | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
+| Leitor de placas | Detecta a placa em uma imagem e devolve uma rota tipada (`Route`). Lê as 3 proibições; as 3 placas azuis ainda não | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
 | Navegador de esquinas | Guia até a esquina seguinte. Com placa aplicada, passa a esquina sem parar; sem placa, espera | `robocar/src/robocar/navigation.py`, `robocar/config/navigation.json` |
 | Máquina da missão | Dona dos seis estados. Decide quando ler a placa, quando parar, quando terminar e quando entrar em fail-safe. Emite eventos | `robocar/src/robocar/mission/manager.py` |
 | Percepção | Entrega luz ou placa, com a profundidade da placa, a partir da câmera. Pode rodar em thread própria, sem travar o laço | `robocar/src/robocar/mission/perception.py`, `mission/threaded_perception.py` |
 | Votação de placas | Confirma uma rota com três votos na janela de 1 s, sem repetir a confirmação | `robocar/src/robocar/mission/sign_vote.py` |
 | Laço de controle | Chama a missão a 50 Hz, com relógio e `sleep` injetados. Para quando recebe um pedido de parada | `robocar/src/robocar/mission/runner.py` |
-| CLI | `python -m robocar`: modos `mock` e `esp32`, `--check-config`, confirmação `SIM` e códigos de saída | `robocar/src/robocar/__main__.py` |
+| CLI | `python -m robocar`: modos `mock`, `gazebo` e `esp32`, `--check-config`, confirmação `SIM` e códigos de saída | `robocar/src/robocar/__main__.py` |
 | Montagem da app | Liga as peças de cada modo, roda a missão e faz a limpeza, mesmo com exceção | `robocar/src/robocar/app.py` |
 | Modo offline | Relógio simulado, câmera sintética e roteiro de semáforo e placas | `robocar/src/robocar/offline.py`, `config/scenarios/` |
-| Simulação Gazebo | Arena 13 × 9 m e modelo Ackermann. Compila e valida, não roda | `robocar/sim/` |
 | Firmware ESP32 | Referência do contrato. Ainda não fala o protocolo | `robocar/firmware/trekking-firmware-ESP32/` (repositório próprio) |
-| Testes | 403 testes offline, sem câmera, serial ou I2C. Inclui a missão ponta a ponta, a CLI e testes em tempo real, que são a maior parte do tempo da suíte | `robocar/tests/` |
-| Quarentena | Código antigo, sem uso. Originais preservados | `_para_revisar_excluir/` |
+| Testes | 537 testes offline, sem câmera, serial, I2C ou ROS, em cerca de 36 s. Inclui a missão ponta a ponta e a CLI. Um teste de integração com o Gazebo é opcional | `robocar/tests/` |
+| Quarentena | Código antigo, sem uso. Saiu do repositório antes do Cycle 5 | `_para_revisar_excluir/` (fora do repositório) |
 
 ## 5. Not real yet
 
 - **Carro real.** `--mode esp32` está montado, mas nunca rodou: a montagem com I2C, RealSense e detectores treinados não foi exercitada. Só `--check-config` e as recusas foram testados. `L-004`, `L-012`
 - **Firmware.** Não implementa o contrato: não tem protocolo, watchdog, modo de Ackermann nem servo de direção, e os encoders ainda são `float`. Editar exige aprovação. `L-004`
-- **Carro real: valores.** `config/vehicle.json` tem três valores `null` (velocidade máxima, velocidade máxima da roda e ticks por volta). Até o humano preenchê-los, o modo `esp32` não sobe. Os testes e o modo `mock` usam `config/vehicle_sim.json`. `L-012`
-- **Precisão das placas e do semáforo.** Não foi medida com a câmera do carro. A latência real da percepção na Raspberry Pi também não. `L-009`
-- **Gazebo.** Não há backend, câmera no modelo, nem semáforo e placas na arena. `L-005`
-- **Raio da roda no modelo.** O modelo usa 0,033 m. A configuração usa 0,0325 m. `L-006`
+- **Carro real: valores.** `config/vehicle.json` tem três valores `null` (velocidade máxima, velocidade máxima da roda e ticks por volta). Até o humano preenchê-los, o modo `esp32` não sobe. Os testes e os modos `mock` e `gazebo` usam `config/vehicle_sim.json`. `L-012`
+- **Precisão do semáforo e das placas com a câmera real.** Não foi medida com a câmera do carro. A latência real da percepção na Raspberry Pi também não. `L-009`
+- **Placas azuis.** O detector não lê virar à esquerda, virar à direita nem seguir em frente, nem no Gazebo nem na câmera. Com `--signs detector`, a missão no Gazebo termina por tempo na primeira esquina. `L-015`
+- **Fusão da IMU.** A odometria usa só as rodas traseiras. Nas curvas, o rumo deriva, e a pose pode errar até 0,10 m em relação ao simulador. A IMU não entra na missão. `L-016`

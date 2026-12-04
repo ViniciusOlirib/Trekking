@@ -1,7 +1,9 @@
 import json
 import shutil
+import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +13,7 @@ from robocar.app import (
     EXIT_FINISHED,
     EXIT_INTERNAL_ERROR,
     build_esp32_app,
+    build_gazebo_app,
     build_mock_app,
     check_config,
     run_app,
@@ -229,3 +232,73 @@ def test_the_detector_confidence_comes_from_the_config_or_else_from_the_manifest
     detector = vision.sign_detector.__class__(vision.sign_detector.backend, "manifest.json", "cpu", None)
     from_manifest = VisionConfig(vision.sign_roi, detector)
     assert resolve_detector_confidence(from_manifest, tmp_path) == 0.55
+
+
+GAZEBO_SCENARIO = CONFIG_DIR / "scenarios" / "gazebo_default.json"
+
+
+def test_check_config_gazebo_without_rclpy_raises_with_the_source_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", None)
+    with pytest.raises(ConfigError, match="source /opt/ros/jazzy/setup.bash"):
+        check_config("gazebo", CONFIG_DIR, PROJECT_DIR)
+
+
+def test_check_config_gazebo_lists_files_and_library_locations_when_rclpy_exists(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", SimpleNamespace(__file__="/opt/ros/rclpy/__init__.py"))
+    lines = check_config("gazebo", CONFIG_DIR, PROJECT_DIR)
+    assert "gazebo.json OK" in lines and "scenarios/gazebo_default.json OK" in lines
+    assert [line.split()[0] for line in lines[-3:]] == ["numpy", "torch", "rclpy"]
+    assert lines[-1] == "rclpy /opt/ros/rclpy/__init__.py"
+
+
+def test_check_config_gazebo_rejects_numpy_shadowed_outside_the_virtualenv(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "rclpy", SimpleNamespace(__file__="/opt/ros/rclpy/__init__.py"))
+    monkeypatch.setattr(sys, "prefix", str(tmp_path))
+    with pytest.raises(ConfigError, match="sombreando"):
+        check_config("gazebo", CONFIG_DIR, PROJECT_DIR)
+
+
+class FakeGazeboTransport:
+    def __init__(self, ready_error=None):
+        self.closed = False
+        self.ready_error = ready_error
+
+    def wait_ready(self, timeout_real_s):
+        if self.ready_error:
+            raise self.ready_error
+
+    def now_s(self):
+        return 0.0
+
+    def wait_until(self, deadline_s, real_timeout_s):
+        return True
+
+    def close(self):
+        self.closed = True
+
+
+@pytest.fixture
+def fake_transport(monkeypatch):
+    transport = FakeGazeboTransport()
+    monkeypatch.setattr("robocar.app.RosGazeboTransport", lambda gazebo: transport)
+    return transport
+
+
+def test_build_gazebo_app_wires_the_scenario_limit_and_the_sequencer_hooks(fake_transport):
+    app = build_gazebo_app(CONFIG_DIR, PROJECT_DIR, GAZEBO_SCENARIO, threading.Event())
+    assert app.max_duration_s == 240.0 and app.device is None
+    assert app.on_start is not None and app.on_stop is not None
+    assert build_gazebo_app(CONFIG_DIR, PROJECT_DIR, GAZEBO_SCENARIO, threading.Event(), 12.0).max_duration_s == 12.0
+
+
+def test_build_gazebo_app_closes_the_transport_when_the_gazebo_does_not_answer(fake_transport):
+    fake_transport.ready_error = RuntimeError("Gazebo não respondeu")
+    with pytest.raises(RuntimeError, match="Gazebo"):
+        build_gazebo_app(CONFIG_DIR, PROJECT_DIR, GAZEBO_SCENARIO, threading.Event())
+    assert fake_transport.closed
+
+
+def test_build_gazebo_app_without_rclpy_raises_config_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", None)
+    with pytest.raises(ConfigError, match="rclpy"):
+        build_gazebo_app(CONFIG_DIR, PROJECT_DIR, GAZEBO_SCENARIO, threading.Event())

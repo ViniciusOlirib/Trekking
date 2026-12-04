@@ -114,6 +114,7 @@ def test_check_config_rejects_a_sign_confidence_below_the_detector_threshold(tmp
 @pytest.mark.parametrize("argv", [
     ["--mode", "esp32", "--time", "sim"],
     ["--mode", "esp32", "--scenario", "x.json"],
+    ["--mode", "gazebo", "--time", "sim"],
     ["--mode", "mock", "--max-duration-s", "0"],
 ])
 def test_usage_errors_exit_with_2_before_anything_is_built(argv):
@@ -178,3 +179,20 @@ def test_the_mock_mode_never_imports_torch_smbus2_or_pyrealsense2(argv):
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.splitlines()[-1] == "LOADED []"
 
+
+
+def test_check_config_gazebo_without_ros_exits_2_with_the_source_hint():
+    completed = run_cli("--mode", "gazebo", "--check-config")
+    assert completed.returncode == 2
+    assert "source /opt/ros/jazzy/setup.bash" in completed.stderr
+
+
+@pytest.mark.parametrize("argv", [["--mode", "mock", "--time", "sim"], ["--mode", "mock", "--check-config"],
+                                  ["--mode", "esp32", "--check-config"]])
+def test_the_mock_and_esp32_modes_never_import_rclpy(argv):
+    code = ("import sys\nfrom robocar.__main__ import main\n"
+            f"main({argv!r})\n"
+            "print('LOADED', 'rclpy' in sys.modules)")
+    completed = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=subprocess_env(), capture_output=True,
+                               text=True, timeout=SUBPROCESS_TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
+    assert completed.stdout.splitlines()[-1] == "LOADED False", completed.stderr

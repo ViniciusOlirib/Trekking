@@ -32,7 +32,7 @@ Carro autônomo Ackermann que larga no semáforo verde, navega de esquina em esq
 
 - Teste offline ponta a ponta: com o mock, o carro larga só após o verde confirmado, percorre ≥ 3 esquinas escolhidas por placas sintéticas e para em `largada_chegada`; os bytes enviados ao mock obedecem ao contrato 6.1.
 - Fail-safe: perda de link, CRC inválido repetido, câmera parada ou placa não confirmada levam a `FAILSAFE` com comando `STOP_ESTOP` em até um período de controle.
-- No Gazebo, o mesmo núcleo percorre a arena em malha fechada pela odometria do simulador.
+- No Gazebo, o mesmo núcleo percorre a arena em malha fechada pela odometria de rodas sobre as juntas do simulador.
 
 ## 4. Architecture
 
@@ -44,7 +44,7 @@ CameraSource ──frame──► traffic_light ─┐
      └──frame──► signs ────────────────┘        ▲                          ▲                              │
                                                 │                          └──── pose ◄── odometry ◄──────┤ ticks / status
                                                 └──────────── link/fault ◄────────────────────────────────┘
-RobotBackend = Esp32I2cBackend (I2C 0x42) | MockEsp32Backend | GazeboBackend (ROS 2 /cmd_vel, /odom)
+RobotBackend = Esp32I2cBackend (I2C 0x42) | MockEsp32Backend | GazeboBackend (ROS 2 /cmd_vel, /joint_states, /clock)
 ```
 
 ### 4.2 Responsibilities
@@ -156,3 +156,4 @@ Python 3.12, NumPy, OpenCV; PyTorch + Ultralytics (placas); ROS 2 Jazzy + Gazebo
 | 2026-12-03 | Seção 8: testes rodam no `.venv` | O teste de carga real dos pesos exige torch, que só existe no `.venv` (Cycle 1, observação 9.6) |
 | 2026-12-03 | Seção 2: `CORNER_WAIT_SIGN` vira estado e `COMPUTE_NEXT_WAYPOINT` vira ação da transição "placa confirmada" | Curva fluida com placa confirmada na aproximação e espera segura sem placa; decisão D13 aprovada pelo humano (Cycle 3) |
 | 2026-12-03 | I4 e seção 7 (M4): `--hardware`/`--dry-run` viram `--mode esp32`/`--mode mock` | CLI única com seleção de modo e confirmação do operador; decisão D19 aprovada pelo humano (Cycle 4) |
+| 2026-12-03 | Seção 3 e 4.1: `GazeboBackend` usa `/cmd_vel`, `/joint_states` e `/clock`; a malha fechada no Gazebo usa a odometria de rodas sobre as juntas | O mesmo `WheelOdometry` roda no ESP32 e no Gazebo; `/odom` fica como diagnóstico; decisão D27 aprovada pelo humano (Cycle 5) |

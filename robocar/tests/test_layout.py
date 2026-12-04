@@ -8,7 +8,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "vehicle_sim.json", "bridge.json", "camera.json",
-           "traffic_light.json", "mission.json", "scenarios/mock_default.json")
+           "traffic_light.json", "mission.json", "gazebo.json", "scenarios/mock_default.json",
+           "scenarios/gazebo_default.json")
 FORBIDDEN_TOKENS = ("serial", "ttyACM", '"T1 ')
 CORE_FILES = ("kinematics.py", "odometry.py", "navigation.py", "traffic_light.py", "signs/*.py")
 MISSION_FORBIDDEN_TOP_LEVEL = ("smbus2", "pyrealsense2", "rclpy")
@@ -21,6 +22,7 @@ MODULES = [
     "robocar.bridge.mock_esp32", "robocar.camera.source", "robocar.camera.realsense",
     "robocar.mission", "robocar.mission.manager", "robocar.mission.perception", "robocar.mission.runner",
     "robocar.mission.sign_vote", "robocar.mission.threaded_perception", "robocar.offline",
+    "robocar.bridge.gazebo", "robocar.camera.gazebo", "robocar.gazebo_harness", "robocar.gazebo_truth",
     "robocar.app", "robocar.__main__",
 ]
 
@@ -38,6 +40,12 @@ def imported_names(path):
             names.add(resolved)
             names.update(f"{resolved}.{alias.name}" for alias in node.names)
     return names
+
+
+def imported_names_of(node):
+    if isinstance(node, ast.Import):
+        return [alias.name for alias in node.names]
+    return [node.module or ""]
 
 
 def core_paths():
@@ -79,6 +87,12 @@ def test_vehicle_config_has_defined_wheel_radius_and_todo_placeholders():
     "src/robocar/signs/LICENSE",
     "config/vehicle_sim.json",
     "config/scenarios/mock_default.json",
+    "config/gazebo.json",
+    "config/scenarios/gazebo_default.json",
+    "requirements-gazebo.txt",
+    "tools/run_gazebo_mission.sh",
+    "sim/trekking_gazebo/worlds/trekking_mission.sdf",
+    "sim/trekking_gazebo/models",
     "docs/checklist-pista.md",
 ])
 def test_layout_path_exists(relative):
@@ -109,6 +123,20 @@ def test_pyrealsense2_is_imported_only_by_the_realsense_camera():
     importers = {path.relative_to(SRC / "robocar").as_posix() for path in (SRC / "robocar").rglob("*.py")
                  if any(name.split(".")[0] == "pyrealsense2" for name in imported_names(path))}
     assert importers == {"camera/realsense.py"}
+
+
+def test_rclpy_is_imported_only_by_the_gazebo_transport_and_only_inside_a_function():
+    importers = {path.relative_to(SRC / "robocar").as_posix() for path in (SRC / "robocar").rglob("*.py")
+                 if any(name.split(".")[0] == "rclpy" for name in imported_names(path))}
+    assert importers == {"bridge/gazebo.py"}
+    tree = ast.parse((SRC / "robocar/bridge/gazebo.py").read_text(encoding="utf-8"))
+    assert not [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
+                and any(name.split(".")[0] == "rclpy" for name in imported_names_of(node))]
+
+
+def test_the_gazebo_harness_does_not_import_ros():
+    names = imported_names(SRC / "robocar/gazebo_harness.py")
+    assert not [name for name in names if name.split(".")[0] in ("rclpy", "rosgraph_msgs", "sensor_msgs")]
 
 
 def test_core_modules_do_not_import_concrete_backends():

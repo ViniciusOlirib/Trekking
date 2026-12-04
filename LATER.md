@@ -4,7 +4,7 @@ Everything known that is not in the current cycle, in priority order. Maintained
 
 Types: `bug`, `debt`, `improvement`, `idea`. IDs are never reused.
 
-Next ID: L-015
+Next ID: L-017
 
 ## Must
 
@@ -12,8 +12,6 @@ Required for correctness or for a milestone. Each is scheduled before the milest
 
 | ID | Type | Item | Why it matters | Due | Origin |
 |---|---|---|---|---|---|
-| L-005 | improvement | **Cycle 5: Gazebo.** `GazeboBackend` (rclpy, `/cmd_vel` Twist → AckermannSteering, `/odom`, câmera via `ros_gz_bridge`); sensor RGB-D da D435i no URDF; modelos de semáforo (com troca de cor temporizada) e das 6 placas posicionados na arena; launch único da missão no Gazebo. | Mesmo núcleo validado na arena de referência | M5 | Revisão 2 do Cycle 1 |
-| L-006 | debt | URDF usa `wheel_radius = 0.033`; o real é 0,0325 (`vehicle.json`). Alinhar o URDF à config única quando o C5 tocar no URDF. | Odometria simulada diferente da real | M5 | Revisão 2 do Cycle 1 |
 
 ## Should
 
@@ -25,6 +23,8 @@ Clear value, no deadline. Ordered by value.
 | L-014 | improvement | Distinguir no `RESULT` da CLI o motivo do `ABORTED` (`SIGINT`, `SIGTERM`, `max_duration`). Hoje ele só aparece no `detail` do evento no log. | Diagnóstico em pista | Cycle 4, 9.6 |
 | L-013 | debt | Separar tipos e eventos de `mission/manager.py` (382 linhas), por exemplo em `mission/events.py`, sem mudar o comportamento. | Tamanho (AGENT 4.4) | Cycle 3, 9.3 |
 | L-011 | debt | Resolver a duplicação `largada_chegada` (último waypoint de `navigation.json`) e `start_finish`. O navegador usa `waypoints[-1]` para decidir a esquina final (C3). As chaves legadas de `vision.json` já saíram no C4 (D20). | Fonte única (AGENT 1.5) | Cycle 2, 9.3/9.6 |
+| L-015 | improvement | O detector YOLO não lê as 3 placas azuis geradas (vire à esquerda, vire à direita, siga em frente), com score abaixo de 0,1 nas 3 escalas; as proibições passam. `--signs detector` no Gazebo termina em `sign_timeout`. Usar as imagens oficiais das placas da prova (D21) nas texturas e, se ainda falhar, retreinar. Os testes estão `xfail` em `tests/test_sign_textures.py`. | Validação da leitura real de placas no Gazebo (D22) | Cycle 5, 9.5 |
+| L-016 | improvement | Fundir a IMU (D435i, `/camera/imu/data`) à odometria de rodas para o rumo. A odometria lê só as rodas traseiras e não vê escorregamento lateral nas curvas: no Gazebo, a revisão 1 do Cycle 5 acumulou cerca de 0,25 rad em 3 curvas. | Pose confiável em pista e no Gazebo | Cycle 5, 9.6 |
 | L-009 | improvement | Medir a precisão do detector de placas e do semáforo com a D435i em condições de pista (hoje só há validação sintética). | Os limiares de score e de frames dependem disso | Fechamento do Cycle 1 |
 
 ## Could
@@ -33,7 +33,6 @@ Unproven value. Kept so the idea is not lost.
 
 | ID | Type | Item | Why it matters | Origin |
 |---|---|---|---|---|
-| L-008 | debt | `gz sdf -k` avisa que `gz_frame_id` não é elemento SDF no sensor `realsense_imu` do URDF. Revisar quando o C5 mexer no URDF. | Ruído no log; possível frame errado na IMU simulada | Cycle 1, 9.6 |
 
 ## Open questions
 

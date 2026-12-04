@@ -11,6 +11,7 @@ from robocar.settings import (
     check_mission_compatibility,
     load_bridge,
     load_camera,
+    load_gazebo,
     load_mission,
     load_navigation,
     load_traffic_light,
@@ -27,6 +28,7 @@ from robocar.signs.detector import Route
     (load_navigation, "navigation.json"),
     (load_vision, "vision.json"),
     (load_mission, "mission.json"),
+    (load_gazebo, "gazebo.json"),
 ])
 def test_real_configs_load(loader, name):
     assert loader(CONFIG_DIR / name) is not None
@@ -217,3 +219,14 @@ def test_mission_confidence_must_not_be_below_the_detector_threshold():
 def test_simulation_vehicle_config_loads_with_the_test_limits():
     vehicle = load_vehicle(CONFIG_DIR / "vehicle_sim.json")
     assert (vehicle.max_speed_m_s, vehicle.max_wheel_rad_s, vehicle.encoder_ticks_per_rev) == (1.0, 40.0, 1000)
+
+
+def test_gazebo_config_values_and_rejection_of_unknown_key(tmp_path):
+    gazebo = load_gazebo(CONFIG_DIR / "gazebo.json")
+    assert (gazebo.cmd_vel_topic, gazebo.world_name, gazebo.link_timeout_real_s) == ("/cmd_vel", "trekking_mission", 2.0)
+    data = json.loads((CONFIG_DIR / "gazebo.json").read_text(encoding="utf-8"))
+    data["extra"] = 1
+    path = tmp_path / "gazebo.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="extra"):
+        load_gazebo(path)

@@ -10,17 +10,20 @@
   <xacro:property name="track_rear" value="0.1680"/>          <!-- 168.0 mm bitola traseira -->
   
   <!-- Rodas -->
-  <xacro:property name="wheel_radius" value="0.033"/>         <!-- Raio: 33 mm -->
+  <xacro:property name="wheel_radius" value="0.0325"/>        <!-- Raio: 32.5 mm -->
   <xacro:property name="wheel_width_rear" value="0.0301"/>    <!-- Largura traseira: 30.1 mm -->
   <xacro:property name="wheel_width_front" value="0.0260"/>   <!-- Largura dianteira: 26.0 mm -->
   <xacro:property name="wheel_mass" value="0.08"/>            <!-- ~80 g por roda -->
+  <!-- Colisão das rodas: esfera de raio wheel_radius, não cilindro. O cilindro apoia nas duas bordas da largura e,
+       em curva, o contato por borda aumenta a bitola efetiva do eixo traseiro: o raio real ficava 4,2% acima de
+       L/tan(delta) (medido no Gazebo Sim 8, DART, a 0,29 e a 0,45 m/s, para mu de 1,5 e de 3,0). Com esfera, o erro é 0,01%. -->
 
   <!-- Esterço (limite de 30 graus para o modelo de bicicleta Ackermann) -->
   <xacro:property name="steer_limit" value="0.5236"/>         <!-- 30 deg em radianos -->
   <!-- Limite mecânico das juntas das mangas (margem para a roda interna Ackermann que esterça mais que a média) -->
   <xacro:property name="joint_steer_limit" value="0.65"/>     <!-- ~37.2 deg em radianos -->
 
-  <!-- Inércias aproximadas das rodas (cilindros de 33 mm) -->
+  <!-- Inércias aproximadas das rodas (cilindros de 32.5 mm de raio) -->
   <xacro:property name="wheel_iyy" value="${0.5 * wheel_mass * wheel_radius * wheel_radius}"/>
   <xacro:property name="wheel_ixx_izz" value="${(1.0/12.0) * wheel_mass * (3 * wheel_radius * wheel_radius + wheel_width_rear * wheel_width_rear)}"/>
 
@@ -77,9 +80,8 @@
                izz="${wheel_ixx_izz}"/>
     </inertial>
     <collision>
-      <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
       <geometry>
-        <cylinder radius="${wheel_radius}" length="${wheel_width_rear}"/>
+        <sphere radius="${wheel_radius}"/>
       </geometry>
     </collision>
     <visual>
@@ -105,9 +107,8 @@
                izz="${wheel_ixx_izz}"/>
     </inertial>
     <collision>
-      <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
       <geometry>
-        <cylinder radius="${wheel_radius}" length="${wheel_width_rear}"/>
+        <sphere radius="${wheel_radius}"/>
       </geometry>
     </collision>
     <visual>
@@ -151,9 +152,8 @@
                izz="${wheel_ixx_izz}"/>
     </inertial>
     <collision>
-      <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
       <geometry>
-        <cylinder radius="${wheel_radius}" length="${wheel_width_front}"/>
+        <sphere radius="${wheel_radius}"/>
       </geometry>
     </collision>
     <visual>
@@ -194,9 +194,8 @@
                izz="${wheel_ixx_izz}"/>
     </inertial>
     <collision>
-      <origin xyz="0 0 0" rpy="${pi/2} 0 0"/>
       <geometry>
-        <cylinder radius="${wheel_radius}" length="${wheel_width_front}"/>
+        <sphere radius="${wheel_radius}"/>
       </geometry>
     </collision>
     <visual>
@@ -218,7 +217,7 @@
   <!-- ============================================================== -->
   <xacro:property name="cam_x" value="0.087"/>   <!-- Y CAD: +75.3 mm à frente -->
   <xacro:property name="cam_y" value="0.0"/>      <!-- X CAD: centralizada lateralmente -->
-  <xacro:property name="cam_z" value="0.127"/>    <!-- 127.0 mm acima do centro dos eixos (160 mm do chão considerando raio 33 mm) -->
+  <xacro:property name="cam_z" value="0.127"/>    <!-- 127.0 mm acima do centro dos eixos (159.5 mm do chão considerando raio 32.5 mm) -->
 
   <xacro:property name="imu_off_x" value="-0.01174"/>
   <xacro:property name="imu_off_y" value="-0.00552"/>
@@ -267,7 +266,6 @@
       <update_rate>200</update_rate>
       <visualize>false</visualize>
       <topic>/Margarete/realsense/imu</topic>
-      <gz_frame_id>camera_imu_frame</gz_frame_id>
       <imu>
         <angular_velocity>
           <x><noise type="gaussian"><mean>0.0</mean><stddev>2.4e-3</stddev><bias_mean>5e-5</bias_mean><bias_stddev>1e-5</bias_stddev></noise></x>
@@ -280,6 +278,34 @@
           <z><noise type="gaussian"><mean>0.0</mean><stddev>1.5e-2</stddev><bias_mean>1e-3</bias_mean><bias_stddev>1e-4</bias_stddev></noise></z>
         </linear_acceleration>
       </imu>
+    </sensor>
+  </gazebo>
+
+  <!-- Câmera RGB-D (D435i: 69 graus horizontais, 640x480, 30 Hz). Olha ao longo de +x do camera_link. -->
+  <gazebo reference="camera_link">
+    <sensor name="realsense_rgbd" type="rgbd_camera">
+      <always_on>true</always_on>
+      <update_rate>30</update_rate>
+      <visualize>false</visualize>
+      <topic>/Margarete/camera</topic>
+      <camera>
+        <horizontal_fov>1.2043</horizontal_fov>
+        <image>
+          <width>640</width>
+          <height>480</height>
+          <format>R8G8B8</format>
+        </image>
+        <clip>
+          <near>0.1</near>
+          <far>10.0</far>
+        </clip>
+        <depth_camera>
+          <clip>
+            <near>0.2</near>
+            <far>10.0</far>
+          </clip>
+        </depth_camera>
+      </camera>
     </sensor>
   </gazebo>
 

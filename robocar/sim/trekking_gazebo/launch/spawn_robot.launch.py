@@ -3,6 +3,7 @@ import launch
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import IncludeLaunchDescription, DeclareLaunchArgument
+from launch.conditions import IfCondition, UnlessCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration, Command
 from launch_ros.actions import Node
@@ -25,18 +26,34 @@ def generate_launch_description():
         description='Path to world file to load into Gazebo (Mini-Cidade 13m x 9m)'
     )
     
+    headless = LaunchConfiguration('headless')
+    declare_headless_cmd = DeclareLaunchArgument(
+        'headless',
+        default_value='false',
+        description='true: servidor sem interface grafica, com renderizacao sem tela'
+    )
+
     # Environment variables
     set_env_vars = launch.actions.AppendEnvironmentVariable(
         'GZ_SIM_RESOURCE_PATH',
         os.path.join(get_package_share_directory('robot_description'), '..')
     )
+    set_models_path = launch.actions.AppendEnvironmentVariable(
+        'GZ_SIM_RESOURCE_PATH',
+        os.path.join(trekking_gazebo_pkg, 'models')
+    )
 
     # Gazebo Sim
+    gz_sim_launch = os.path.join(gazebo_ros_pkg, 'launch', 'gz_sim.launch.py')
     gazebo = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(gazebo_ros_pkg, 'launch', 'gz_sim.launch.py')
-        ),
-        launch_arguments={'gz_args': ['-r -v4 --render-engine ogre ', world]}.items()
+        PythonLaunchDescriptionSource(gz_sim_launch),
+        launch_arguments={'gz_args': ['-r -v4 --render-engine ogre ', world]}.items(),
+        condition=UnlessCondition(headless)
+    )
+    gazebo_headless = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(gz_sim_launch),
+        launch_arguments={'gz_args': ['-r -s --headless-rendering -v2 ', world]}.items(),
+        condition=IfCondition(headless)
     )
 
     # Robot State Publisher
@@ -52,14 +69,16 @@ def generate_launch_description():
         }]
     )
     
-    # Spawn robot na Largada/Chegada da Mini-Cidade (3.50, 4.00) apontando para Oeste (-X -> yaw = pi)
+    # Spawn robot na Largada/Chegada da Mini-Cidade apontando para Oeste (-X -> yaw = pi).
+    # O eixo traseiro (origem da odometria, navigation.json start_finish x = 3.50) fica wheel_base/2 = 0.0741225 m
+    # atras do base_link, entao o base_link nasce em x = 3.50 - 0.0741225.
     spawn = Node(
         package='ros_gz_sim',
         executable='create',
         arguments=[
             '-topic', 'robot_description',
             '-name', 'Margarete',
-            '-x', '3.50',
+            '-x', '3.4258775',
             '-y', '4.00',
             '-z', '0.06',
             '-Y', '3.14159265'
@@ -78,11 +97,16 @@ def generate_launch_description():
             '/Margarete/joint_states@sensor_msgs/msg/JointState[gz.msgs.Model',
             '/Margarete/realsense/imu@sensor_msgs/msg/Imu[gz.msgs.IMU',
             '/Margarete/odom@nav_msgs/msg/Odometry[gz.msgs.Odometry',
+            '/Margarete/camera/image@sensor_msgs/msg/Image[gz.msgs.Image',
+            '/Margarete/camera/depth_image@sensor_msgs/msg/Image[gz.msgs.Image',
         ],
         remappings=[
             ('/Margarete/realsense/imu', '/camera/imu/data'),
             ('/Margarete/cmd_vel', '/cmd_vel'),
             ('/Margarete/odom', '/odom'),
+            ('/Margarete/camera/image', '/camera/color/image_raw'),
+            ('/Margarete/camera/depth_image', '/camera/depth/image_raw'),
+            ('/Margarete/joint_states', '/joint_states'),
         ],
         parameters=[{'use_sim_time': True}],
         output='screen'
@@ -90,8 +114,11 @@ def generate_launch_description():
     
     return LaunchDescription([
         set_env_vars,
+        set_models_path,
         declare_world_cmd,
+        declare_headless_cmd,
         gazebo,
+        gazebo_headless,
         robot_state_publisher,
         spawn,
         bridge

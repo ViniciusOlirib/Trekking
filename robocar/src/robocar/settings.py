@@ -242,6 +242,41 @@ def load_bridge(path: Path = CONFIG_DIR / "bridge.json") -> BridgeConfig:
 
 
 @dataclass(frozen=True)
+class GazeboConfig:
+    """Tópicos ROS 2 e nomes de juntas do modo Gazebo. Tempos `_real_s` são de relógio do sistema, em s."""
+    cmd_vel_topic: str
+    joint_states_topic: str
+    clock_topic: str
+    color_topic: str
+    depth_topic: str
+    left_rear_joint: str
+    right_rear_joint: str
+    world_name: str
+    startup_timeout_real_s: float
+    link_timeout_real_s: float
+    flush_real_s: float
+
+
+def load_gazebo(path: Path = CONFIG_DIR / "gazebo.json") -> GazeboConfig:
+    root = _open(path)
+    config = GazeboConfig(
+        cmd_vel_topic=root.text("cmd_vel_topic"),
+        joint_states_topic=root.text("joint_states_topic"),
+        clock_topic=root.text("clock_topic"),
+        color_topic=root.text("color_topic"),
+        depth_topic=root.text("depth_topic"),
+        left_rear_joint=root.text("left_rear_joint"),
+        right_rear_joint=root.text("right_rear_joint"),
+        world_name=root.text("world_name"),
+        startup_timeout_real_s=root.number("startup_timeout_real_s", gt=0),
+        link_timeout_real_s=root.number("link_timeout_real_s", gt=0),
+        flush_real_s=root.number("flush_real_s", ge=0),
+    )
+    root.finish()
+    return config
+
+
+@dataclass(frozen=True)
 class CameraConfig:
     """Câmera RGB-D. `depth_box_center_fraction` é a fração do miolo da caixa amostrado na profundidade."""
     width_px: int
