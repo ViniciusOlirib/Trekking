@@ -49,6 +49,10 @@ class ScriptedPerception:
         self.green_at_s = green_at_s
         self.sign_for = lambda now_s: None
         self.calls = []
+        self.invalidations = 0
+
+    def invalidate(self):
+        self.invalidations += 1
 
     def step(self, mode, now_s):
         self.calls.append((mode, now_s))
@@ -327,3 +331,10 @@ def test_the_log_has_one_line_per_event_and_nothing_per_cycle(rig, caplog):
 
 def test_the_real_configs_pass_the_compatibility_check_with_the_navigator_config(rig):
     check_mission_compatibility(rig.mission, rig.navigator.config)
+
+
+def test_the_manager_invalidates_the_perception_at_every_perception_mode_change(rig):
+    assert rig.perception.invalidations == 1
+    rig.perception.sign_for = sign_by_target(rig)
+    rig.run_until(lambda: rig.manager.corners_passed == 1)
+    assert rig.perception.invalidations == 4

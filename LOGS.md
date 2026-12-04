@@ -29,3 +29,9 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - Missão offline completa sobre o mock: espera o verde, confirma placas, faz as curvas sem parar e termina na largada em 36,78 s simulados, a 0,343 m do início, após 4 esquinas. Fail-safe em 11 causas, sem retomada. 291 testes.
 - Decisões D12–D15 e travas T1–T3 do humano, aprovadas. Emenda D13 aplicada a `PROJECT.md` seção 2 (`CORNER_WAIT_SIGN` vira estado). Aceito na revisão 1, sem bloqueios.
 - M3 concluído, aguarda confirmação do humano. `L-002` resolvido; `L-010` atualizado (comando de pytest do README); `L-013` adicionado (`manager.py` com 382 linhas).
+
+## Cycle 4, Percepção em thread, `python -m robocar` e missão offline ponta a ponta (2026-12-03)
+
+- `python -m robocar` roda a missão inteira offline: mock faz 4 esquinas em 36,90 s simulados, saída 0, com percepção em thread e limpeza garantida em qualquer saída. Checklist de pista pronto; `--mode esp32` montado mas não executado. 403 testes em cerca de 32 s.
+- Aceito na revisão 1, sem bloqueios. Parada com câmera travada detectada em 1,70 a 1,80 s com inferência de 0,3 s, sem alarme falso de câmera. Resultado só vale com quadro mais novo (ajuste da revisão 1, registrado no Report).
+- M4 concluído, aguarda confirmação do humano. Emenda D19 aplicada a `PROJECT.md` seção 10; decisões D16–D20 e travas T1–T3 aprovadas. `L-003` resolvido; `L-011` parcial (chaves legadas de `vision.json` removidas); `L-010` atualizado; `L-014` adicionado.

@@ -4,8 +4,8 @@ A visual, plain-language guide to how the system works today, written for the hu
 
 ## 1. Snapshot
 
-- **Does today:** Offline, uma máquina de estados (a missão) liga semáforo, placas e navegador. Ela faz a missão inteira no carro simulado: espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. Cada comando vira bytes do protocolo I2C, com CRC e watchdog, que um ESP32 simulado recebe. Nada fala com o carro real.
-- **Milestone:** M3, Mission Manager, concluído. Aguarda confirmação do humano.
+- **Does today:** `python -m robocar` roda a missão inteira offline: espera o verde, lê as placas perto de cada esquina, faz as curvas e para na largada. A percepção roda numa thread própria, e cada comando vira bytes do protocolo I2C, com CRC e watchdog, que um ESP32 simulado recebe. Nada fala com o carro real.
+- **Milestone:** M4, missão offline ponta a ponta, concluído. Aguarda confirmação do humano.
 
 ## 2. System map
 
@@ -99,7 +99,7 @@ sequenceDiagram
   end
 ```
 
-Entre o verde e a chegada, o carro só para nas esquinas sem placa. O comando sai limitado aos limites do veículo, e o backend recusa valores fora deles como última barreira. Não há laço de tempo real ainda: o `MissionRunner` existe, mas só os testes rodam os 50 Hz.
+Entre o verde e a chegada, o carro só para nas esquinas sem placa. O comando sai limitado aos limites do veículo, e o backend recusa valores fora deles como última barreira. O mesmo laço roda em tempo real (`--time real`) e em tempo simulado (`--time sim`).
 
 ### 3.3 Troca I2C com CRC e watchdog
 
@@ -141,6 +141,66 @@ stateDiagram-v2
 
 Se passar mais de 30 s entre duas etapas, ou se a tecla R for pressionada, a sequência recomeça do vermelho. Verde sozinho não autoriza.
 
+### 3.5 Execução: CLI, montagem e encerramento
+
+`python -m robocar` tem dois modos. `mock` (padrão) liga a missão ao ESP32 simulado, com câmera e semáforo/placas vindos de um roteiro. `esp32` liga o carro real, e pede a confirmação `SIM` (ou `--yes`). `--check-config` valida os JSONs do modo e sai, sem abrir hardware.
+
+No `mock`, `--time real` usa o relógio do sistema, e `--time sim` usa um relógio simulado, que só anda quando o laço manda. O `sim` é determinístico e não tem latência de inferência.
+
+Ao fim, a linha `RESULT` resume a execução e o código de saída diz o desfecho:
+
+| Código | Quando |
+|---|---|
+| 0 | Missão `FINISHED` |
+| 1 | `FAILSAFE` por qualquer causa, menos sinal ou tempo |
+| 2 | Configuração inválida ou uso incorreto da CLI |
+| 3 | Parada pedida: Ctrl+C, SIGTERM ou limite de tempo |
+| 4 | Exceção não tratada no laço |
+
+Qualquer saída, inclusive exceção, passa pela mesma limpeza, nesta ordem: `stop()` no backend (manda `STOP_ESTOP`), fecha a percepção, fecha o backend. Cada passo roda mesmo se o anterior falhar.
+
+```mermaid
+flowchart LR
+  cli(["python -m robocar"])
+  app["Montagem e limpeza"]
+  runner["Laço de controle 50 Hz"]
+  manager["Máquina da missão"]
+  subgraph perc["Percepção em threads"]
+    cap["Captura: câmera"]
+    inf["Inferência: detectores"]
+  end
+  backend["Backend: ESP32 simulado ou real"]
+  cli -->|"monta e chama"| app
+  app -->|"roda"| runner
+  runner -->|"tick a cada 20 ms"| manager
+  manager -->|"pede quadro ou leitura"| perc
+  cap -->|"guarda o último quadro para"| inf
+  inf -->|"devolve luz ou placa a"| manager
+  manager -->|"envia comando a"| backend
+```
+
+A percepção nunca segura o laço: `step` devolve na hora. Os tempos e o relógio ficam fora da missão, injetados pela montagem.
+
+### 3.6 Percepção em threads
+
+A captura lê a câmera sem parar e guarda só o quadro mais recente. A inferência roda sob pedido, sobre esse quadro. Um pedido de cada vez, e um resultado guardado por vez. Quando o modo muda, o resultado antigo é descartado.
+
+Um resultado só é entregue quando já existe um quadro capturado depois dele. Sem isso, uma câmera parada devolveria leituras velhas e a falha de câmera demoraria a aparecer. Enquanto a câmera entrega quadros, cada quadro novo sem resultado vira uma amostra vazia, que prova que a câmera está viva.
+
+As duas threads são `daemon`. `close()` espera até o prazo de `perception_join_timeout_s`. Se uma thread travar, ele registra aviso e não fecha a câmera, porque fechar um driver ainda em uso é pior que deixar a câmera aberta.
+
+### 3.7 Harness offline
+
+Sem carro, `--mode mock` roda a missão contra quatro peças que substituem o mundo físico:
+
+- **Relógio simulado** (`SimClock`): anda só quando o laço avança, ou segue o relógio do sistema em `--time real`.
+- **Câmera sintética** (`SyntheticCamera`): entrega quadros vazios no ritmo do relógio. Pode desconectar ou parar num instante do roteiro.
+- **Processador roteirizado** (`ScenarioProcessor`): responde verde e placas como o roteiro manda, com latência opcional.
+- **ESP32 simulado com física própria** (`FreeRunningMockEsp32Backend`): a física anda sozinha entre as leituras de status, então o mock não precisa de avanço manual.
+
+O roteiro padrão (`config/scenarios/mock_default.json`) tem o verde aos 1 s e uma placa em cada uma das quatro esquinas.
+
+
 ## 4. Parts at a glance
 
 O contrato de bytes com o carro está em `PROJECT.md` 6.1.
@@ -158,21 +218,22 @@ O contrato de bytes com o carro está em `PROJECT.md` 6.1.
 | Leitor de placas | Detecta a placa em uma imagem e devolve uma rota tipada (`Route`) | `robocar/src/robocar/signs/`, pesos em `robocar/models/signs/` |
 | Navegador de esquinas | Guia até a esquina seguinte. Com placa aplicada, passa a esquina sem parar; sem placa, espera | `robocar/src/robocar/navigation.py`, `robocar/config/navigation.json` |
 | Máquina da missão | Dona dos seis estados. Decide quando ler a placa, quando parar, quando terminar e quando entrar em fail-safe. Emite eventos | `robocar/src/robocar/mission/manager.py` |
-| Percepção | Lê a câmera no ciclo de controle e entrega luz ou placa, com a profundidade da placa | `robocar/src/robocar/mission/perception.py` |
+| Percepção | Entrega luz ou placa, com a profundidade da placa, a partir da câmera. Pode rodar em thread própria, sem travar o laço | `robocar/src/robocar/mission/perception.py`, `mission/threaded_perception.py` |
 | Votação de placas | Confirma uma rota com três votos na janela de 1 s, sem repetir a confirmação | `robocar/src/robocar/mission/sign_vote.py` |
-| Laço de controle | Chama a missão a 50 Hz, com relógio e `sleep` injetados | `robocar/src/robocar/mission/runner.py` |
+| Laço de controle | Chama a missão a 50 Hz, com relógio e `sleep` injetados. Para quando recebe um pedido de parada | `robocar/src/robocar/mission/runner.py` |
+| CLI | `python -m robocar`: modos `mock` e `esp32`, `--check-config`, confirmação `SIM` e códigos de saída | `robocar/src/robocar/__main__.py` |
+| Montagem da app | Liga as peças de cada modo, roda a missão e faz a limpeza, mesmo com exceção | `robocar/src/robocar/app.py` |
+| Modo offline | Relógio simulado, câmera sintética e roteiro de semáforo e placas | `robocar/src/robocar/offline.py`, `config/scenarios/` |
 | Simulação Gazebo | Arena 13 × 9 m e modelo Ackermann. Compila e valida, não roda | `robocar/sim/` |
 | Firmware ESP32 | Referência do contrato. Ainda não fala o protocolo | `robocar/firmware/trekking-firmware-ESP32/` (repositório próprio) |
-| Testes | 291 testes offline, sem câmera, serial ou I2C. Inclui a missão em malha fechada sobre o simulado | `robocar/tests/` |
+| Testes | 403 testes offline, sem câmera, serial ou I2C. Inclui a missão ponta a ponta, a CLI e testes em tempo real, que são a maior parte do tempo da suíte | `robocar/tests/` |
 | Quarentena | Código antigo, sem uso. Originais preservados | `_para_revisar_excluir/` |
 
 ## 5. Not real yet
 
-- **Missão no carro.** Não há ponto de entrada (`python -m robocar`) nem montagem dos objetos a partir dos configs. O limiar real do detector só é checado nessa montagem. `L-003`
-- **Percepção em thread.** A percepção roda no próprio ciclo de controle. O custo na Raspberry Pi não foi medido, e a versão em thread ainda não existe. `L-003`
-- **Missão offline ponta a ponta com simulador.** A malha fechada usa o ESP32 simulado e sinais sintéticos. Não há simulador cinemático com câmera sintética nem checklist de pista. A RealSense só será validada no carro. `L-003`
+- **Carro real.** `--mode esp32` está montado, mas nunca rodou: a montagem com I2C, RealSense e detectores treinados não foi exercitada. Só `--check-config` e as recusas foram testados. `L-004`, `L-012`
 - **Firmware.** Não implementa o contrato: não tem protocolo, watchdog, modo de Ackermann nem servo de direção, e os encoders ainda são `float`. Editar exige aprovação. `L-004`
+- **Carro real: valores.** `config/vehicle.json` tem três valores `null` (velocidade máxima, velocidade máxima da roda e ticks por volta). Até o humano preenchê-los, o modo `esp32` não sobe. Os testes e o modo `mock` usam `config/vehicle_sim.json`. `L-012`
+- **Precisão das placas e do semáforo.** Não foi medida com a câmera do carro. A latência real da percepção na Raspberry Pi também não. `L-009`
 - **Gazebo.** Não há backend, câmera no modelo, nem semáforo e placas na arena. `L-005`
 - **Raio da roda no modelo.** O modelo usa 0,033 m. A configuração usa 0,0325 m. `L-006`
-- **Carro real.** `config/vehicle.json` tem três valores `null` (velocidade máxima, velocidade máxima da roda e ticks por volta). Até o humano preenchê-los, o backend real não sobe. Os testes usam valores de fixture.
-- **Precisão das placas e do semáforo.** Não foi medida com a câmera do carro. `L-009`

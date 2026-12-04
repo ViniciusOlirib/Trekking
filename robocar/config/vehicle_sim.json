@@ -1,0 +1,34 @@
+{
+  "wheel_radius_m": {
+    "value": 0.0325,
+    "todo": "definido pelo humano"
+  },
+  "wheelbase_m": {
+    "value": 0.148245,
+    "todo": "URDF"
+  },
+  "track_width_rear_m": {
+    "value": 0.168,
+    "todo": "URDF"
+  },
+  "track_width_front_m": {
+    "value": 0.1245,
+    "todo": "URDF"
+  },
+  "max_steer_rad": {
+    "value": 0.5236,
+    "todo": "URDF steer_limit"
+  },
+  "max_speed_m_s": {
+    "value": 1.0,
+    "todo": "limite de simulação, não é medida do carro"
+  },
+  "max_wheel_rad_s": {
+    "value": 40.0,
+    "todo": "limite de simulação, não é medida do carro"
+  },
+  "encoder_ticks_per_rev": {
+    "value": 1000,
+    "todo": "limite de simulação, não é medida do carro"
+  }
+}

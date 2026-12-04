@@ -78,7 +78,7 @@ Pesos (`models/**`) conferem com o SHA-256 do manifesto; o firmware não muda se
 
 ### I4. Testes nunca movem motores
 
-Testes automatizados usam só `MockEsp32Backend` ou o simulador. `Esp32I2cBackend` só é construído com a flag explícita `--hardware`.
+Testes automatizados usam só `MockEsp32Backend` ou o simulador. `Esp32I2cBackend` só é construído por `python -m robocar --mode esp32`, com a confirmação do operador (`SIM` ou `--yes`).
 
 ### I5. Sem números mágicos
 
@@ -128,7 +128,7 @@ Primeiro, consolidar e garantir a verificação offline. Depois o contrato com o
 | M1 | Projeto ativo consolidado em `robocar/` | Cycle 1: pytest verde, hashes OK, pacotes `sim/` compilam com colcon, `Trekking/` em quarentena sem perda |
 | M2 | Contrato e backends | Cycle 2: codec 6.1 com vetores de teste, `MockEsp32Backend` com watchdog, `Esp32I2cBackend` testado contra barramento falso, odometria Ackermann, interfaces de percepção padronizadas |
 | M3 | Mission Manager | Cycle 3: FSM completa com fail-safes, todos os limiares em config, log de transições |
-| M4 | Missão offline ponta a ponta | Cycle 4: percurso multi-esquina com mock + câmera sintética, `python -m robocar --dry-run`, checklist de pista |
+| M4 | Missão offline ponta a ponta | Cycle 4: percurso multi-esquina com mock + câmera sintética, `python -m robocar --mode mock`, checklist de pista |
 | M5 | Missão no Gazebo | Cycle 5: `GazeboBackend`, câmera RGB-D no URDF, semáforo e placas na arena, mesmo núcleo percorre a arena |
 
 ## 8. Stack and commands
@@ -155,3 +155,4 @@ Python 3.12, NumPy, OpenCV; PyTorch + Ultralytics (placas); ROS 2 Jazzy + Gazebo
 | 2026-12-03 | 6.1: modo padrão da ponte = 2 | O modo 1 não transmite esterço; decisão D8 aprovada pelo humano |
 | 2026-12-03 | Seção 8: testes rodam no `.venv` | O teste de carga real dos pesos exige torch, que só existe no `.venv` (Cycle 1, observação 9.6) |
 | 2026-12-03 | Seção 2: `CORNER_WAIT_SIGN` vira estado e `COMPUTE_NEXT_WAYPOINT` vira ação da transição "placa confirmada" | Curva fluida com placa confirmada na aproximação e espera segura sem placa; decisão D13 aprovada pelo humano (Cycle 3) |
+| 2026-12-03 | I4 e seção 7 (M4): `--hardware`/`--dry-run` viram `--mode esp32`/`--mode mock` | CLI única com seleção de modo e confirmação do operador; decisão D19 aprovada pelo humano (Cycle 4) |

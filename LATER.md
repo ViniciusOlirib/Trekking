@@ -4,7 +4,7 @@ Everything known that is not in the current cycle, in priority order. Maintained
 
 Types: `bug`, `debt`, `improvement`, `idea`. IDs are never reused.
 
-Next ID: L-014
+Next ID: L-015
 
 ## Must
 
@@ -12,7 +12,6 @@ Required for correctness or for a milestone. Each is scheduled before the milest
 
 | ID | Type | Item | Why it matters | Due | Origin |
 |---|---|---|---|---|---|
-| L-003 | improvement | **Cycle 4: missão offline ponta a ponta.** Simulador cinemático Python + câmera sintética + mock, percurso de ≥ 3 esquinas, asserção dos bytes enviados, `python -m robocar --dry-run` (padrão) e `--hardware` explícito, checklist de pista (rodas suspensas primeiro). Inclui `ThreadedPerception` (mesma interface `Perception` do C3, sem bloquear o laço de 50 Hz na RPi5, D12) e a chamada de `check_mission_compatibility` com o limiar do detector já resolvido (`vision.json` ou manifesto). | Prova sem hardware | M4 | Cycle 1 plan |
 | L-005 | improvement | **Cycle 5: Gazebo.** `GazeboBackend` (rclpy, `/cmd_vel` Twist → AckermannSteering, `/odom`, câmera via `ros_gz_bridge`); sensor RGB-D da D435i no URDF; modelos de semáforo (com troca de cor temporizada) e das 6 placas posicionados na arena; launch único da missão no Gazebo. | Mesmo núcleo validado na arena de referência | M5 | Revisão 2 do Cycle 1 |
 | L-006 | debt | URDF usa `wheel_radius = 0.033`; o real é 0,0325 (`vehicle.json`). Alinhar o URDF à config única quando o C5 tocar no URDF. | Odometria simulada diferente da real | M5 | Revisão 2 do Cycle 1 |
 
@@ -22,9 +21,10 @@ Clear value, no deadline. Ordered by value.
 
 | ID | Type | Item | Why it matters | Origin |
 |---|---|---|---|---|
-| L-010 | debt | Dividir `settings.py` (520 linhas após o C3) e decidir sobre `ruff format` (42 linhas com mais de 110 caracteres); alinhar o comando de pytest do README a `PYTHONDONTWRITEBYTECODE=1 ... -p no:cacheprovider`. | Tamanho e consistência (AGENT 4.4) | Cycle 2, 9.6 |
+| L-010 | debt | Dividir `settings.py` (520 linhas após o C3) e decidir sobre `ruff format` (42 linhas com mais de 110 caracteres); alinhar o comando de pytest do README a `PYTHONDONTWRITEBYTECODE=1 ... -p no:cacheprovider`; expor uma leitura pública de JSON para `offline.py`, que hoje usa `_open`/`_Section._fail`. | Tamanho e consistência (AGENT 4.4) | Cycle 2, 9.6 |
+| L-014 | improvement | Distinguir no `RESULT` da CLI o motivo do `ABORTED` (`SIGINT`, `SIGTERM`, `max_duration`). Hoje ele só aparece no `detail` do evento no log. | Diagnóstico em pista | Cycle 4, 9.6 |
 | L-013 | debt | Separar tipos e eventos de `mission/manager.py` (382 linhas), por exemplo em `mission/events.py`, sem mudar o comportamento. | Tamanho (AGENT 4.4) | Cycle 3, 9.3 |
-| L-011 | debt | Limpar as chaves legadas de `vision.json` (`VISION_UNUSED_KEYS`) e as duplicações `image_size`/`camera.json` e `largada_chegada`/`start_finish`. | Fonte única (AGENT 1.5) | Cycle 2, 9.3/9.6 |
+| L-011 | debt | Resolver a duplicação `largada_chegada` (último waypoint de `navigation.json`) e `start_finish`. O navegador usa `waypoints[-1]` para decidir a esquina final (C3). As chaves legadas de `vision.json` já saíram no C4 (D20). | Fonte única (AGENT 1.5) | Cycle 2, 9.3/9.6 |
 | L-009 | improvement | Medir a precisão do detector de placas e do semáforo com a D435i em condições de pista (hoje só há validação sintética). | Os limiares de score e de frames dependem disso | Fechamento do Cycle 1 |
 
 ## Could

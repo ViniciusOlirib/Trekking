@@ -4,7 +4,7 @@ import struct
 import pytest
 
 from robocar.bridge.backend import DriveCommand, LinkLostError
-from robocar.bridge.mock_esp32 import MockEsp32Backend, MockEsp32Device
+from robocar.bridge.mock_esp32 import FreeRunningMockEsp32Backend, MockEsp32Backend, MockEsp32Device
 from robocar.bridge.protocol import (
     CommandPacket,
     CrcMismatchError,
@@ -215,3 +215,25 @@ def test_frozen_seq_on_mock_backend_ends_in_link_lost(bridge, vehicle, clock):
     backend.device.advance(STEP_S)
     with pytest.raises(LinkLostError):
         backend.read_status()
+
+
+def test_free_running_backend_advances_the_physics_by_the_clock_on_each_status_read(bridge, vehicle, clock):
+    backend = FreeRunningMockEsp32Backend(bridge, vehicle, clock)
+    speed_m_s, steps = 0.4, 25
+    first = backend.read_status()
+    for _ in range(steps):
+        backend.send(DriveCommand(speed_m_s, 0.0))
+        clock.now_s += STEP_S
+        last = backend.read_status()
+    rad_per_tick = 2 * math.pi / vehicle.encoder_ticks_per_rev
+    traveled_m = (last.enc_left_ticks - first.enc_left_ticks) * rad_per_tick * vehicle.wheel_radius_m
+    assert traveled_m == pytest.approx(speed_m_s * steps * STEP_S, rel=0.02)
+    assert last.seq != first.seq and StatusFlags.WATCHDOG_TRIPPED not in last.flags
+
+
+def test_free_running_backend_trips_the_watchdog_when_commands_stop_while_the_clock_runs(bridge, vehicle, clock):
+    backend = FreeRunningMockEsp32Backend(bridge, vehicle, clock)
+    backend.read_status()
+    backend.send(DriveCommand(0.4, 0.0))
+    clock.now_s += WATCHDOG_ABOVE_S
+    assert StatusFlags.WATCHDOG_TRIPPED in backend.read_status().flags

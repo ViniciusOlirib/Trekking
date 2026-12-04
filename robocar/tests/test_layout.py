@@ -7,8 +7,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
-CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "bridge.json", "camera.json", "traffic_light.json",
-           "mission.json")
+CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "vehicle_sim.json", "bridge.json", "camera.json",
+           "traffic_light.json", "mission.json", "scenarios/mock_default.json")
 FORBIDDEN_TOKENS = ("serial", "ttyACM", '"T1 ')
 CORE_FILES = ("kinematics.py", "odometry.py", "navigation.py", "traffic_light.py", "signs/*.py")
 MISSION_FORBIDDEN_TOP_LEVEL = ("smbus2", "pyrealsense2", "rclpy")
@@ -20,7 +20,8 @@ MODULES = [
     "robocar.bridge.protocol", "robocar.bridge.backend", "robocar.bridge.esp32_i2c",
     "robocar.bridge.mock_esp32", "robocar.camera.source", "robocar.camera.realsense",
     "robocar.mission", "robocar.mission.manager", "robocar.mission.perception", "robocar.mission.runner",
-    "robocar.mission.sign_vote",
+    "robocar.mission.sign_vote", "robocar.mission.threaded_perception", "robocar.offline",
+    "robocar.app", "robocar.__main__",
 ]
 
 
@@ -76,9 +77,16 @@ def test_vehicle_config_has_defined_wheel_radius_and_todo_placeholders():
     "sim/robot_description/urdf/robot.urdf.xacro",
     "sim/robot_description/meshes/Chassi.stl",
     "src/robocar/signs/LICENSE",
+    "config/vehicle_sim.json",
+    "config/scenarios/mock_default.json",
+    "docs/checklist-pista.md",
 ])
 def test_layout_path_exists(relative):
     assert (ROOT / relative).exists()
+
+
+def test_readme_links_the_field_checklist():
+    assert "docs/checklist-pista.md" in (ROOT / "README.md").read_text(encoding="utf-8")
 
 
 def test_source_has_no_legacy_serial_protocol():

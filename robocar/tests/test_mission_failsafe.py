@@ -85,6 +85,9 @@ class ScriptedPerception:
         self.silent_signs = False
         self.error = None
 
+    def invalidate(self):
+        pass
+
     def step(self, mode, now_s):
         if self.error is not None:
             raise self.error
@@ -363,3 +366,26 @@ def test_an_unexpected_exception_stops_the_car_and_is_reraised(scripted):
     scripted.perception.error = None
     scripted.clock.now_s += CONTROL_PERIOD_S
     assert_failsafe_is_final(scripted, FailsafeReason.UNEXPECTED_ERROR)
+
+
+def test_abort_in_an_active_state_stops_the_car_and_records_the_detail(scripted):
+    scripted.manager.start(0.0)
+    scripted.step()
+    scripted.manager.abort(scripted.clock.now_s, "SIGTERM")
+    assert scripted.manager.state is MissionState.FAILSAFE
+    assert failsafe_events(scripted.manager)[0]["detail"] == "SIGTERM"
+    assert_failsafe_is_final(scripted, FailsafeReason.ABORTED)
+
+
+def test_abort_in_a_terminal_state_does_nothing(scripted):
+    scripted.manager.start(0.0)
+    scripted.perception.error = None
+    scripted.manager.abort(0.0, "first")
+    scripted.manager.abort(1.0, "second")
+    assert len(failsafe_events(scripted.manager)) == 1
+    assert failsafe_events(scripted.manager)[0]["detail"] == "first"
+
+
+def test_abort_before_start_is_a_usage_error(scripted):
+    with pytest.raises(RuntimeError, match="start"):
+        scripted.manager.abort(0.0, "too early")

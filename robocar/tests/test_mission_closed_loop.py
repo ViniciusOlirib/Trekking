@@ -43,6 +43,9 @@ class ScriptedPerception:
     def __init__(self, navigator):
         self._navigator = navigator
 
+    def invalidate(self):
+        pass
+
     def step(self, mode, now_s):
         if mode is PerceptionMode.TRAFFIC_LIGHT:
             authorized = now_s >= GREEN_AT_S

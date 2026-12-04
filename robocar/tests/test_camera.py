@@ -1,5 +1,7 @@
 import builtins
+import dataclasses
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -95,3 +97,55 @@ def test_median_depth_is_none_with_too_few_valid_pixels():
 def test_median_depth_clips_box_to_image():
     frame = blank_frame(np.full(FRAME_SIZE_HW, NEAR_DEPTH_M, dtype=np.float32))
     assert median_depth_m(frame, (-50.0, -50.0, 200.0, 200.0), 1.0, MIN_VALID_PIXELS) == pytest.approx(NEAR_DEPTH_M)
+
+
+class FakeFrameSet:
+    def __init__(self, label):
+        self.label = label
+
+    def get_color_frame(self):
+        return SimpleNamespace(get_data=lambda: np.full((*FRAME_SIZE_HW, 3), self.label, dtype=np.uint8))
+
+
+class FakePipeline:
+    def __init__(self, waited, polled):
+        self.waited = waited
+        self.polled = list(polled)
+        self.stopped = False
+
+    def start(self, stream_config):
+        return SimpleNamespace()
+
+    def wait_for_frames(self, timeout_ms):
+        return self.waited
+
+    def poll_for_frames(self):
+        return self.polled.pop(0) if self.polled else None
+
+    def stop(self):
+        self.stopped = True
+
+
+def install_fake_realsense(monkeypatch, pipeline):
+    fake = SimpleNamespace(
+        pipeline=lambda: pipeline,
+        config=lambda: SimpleNamespace(enable_stream=lambda *args: None),
+        stream=SimpleNamespace(color="color", depth="depth"),
+        format=SimpleNamespace(bgr8="bgr8", z16="z16"),
+    )
+    monkeypatch.setitem(sys.modules, "pyrealsense2", fake)
+
+
+def test_realsense_read_returns_the_most_recent_frame_after_draining_the_queue(monkeypatch, camera_config):
+    pipeline = FakePipeline(FakeFrameSet(1), [FakeFrameSet(2), FakeFrameSet(3)])
+    install_fake_realsense(monkeypatch, pipeline)
+    camera = RealSenseCamera(dataclasses.replace(camera_config, enable_depth=False), clock=lambda: 7.0)
+    frame = camera.read()
+    assert frame.bgr[0, 0, 0] == 3 and frame.stamp_s == 7.0
+    assert pipeline.polled == []
+
+
+def test_realsense_read_without_queued_frames_returns_the_waited_one(monkeypatch, camera_config):
+    install_fake_realsense(monkeypatch, FakePipeline(FakeFrameSet(1), []))
+    camera = RealSenseCamera(dataclasses.replace(camera_config, enable_depth=False), clock=lambda: 0.0)
+    assert camera.read().bgr[0, 0, 0] == 1

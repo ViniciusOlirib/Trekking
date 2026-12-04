@@ -9,5 +9,6 @@
   "sign_depth_range_m": [0.3, 3.0],
   "sign_wait_timeout_s": 5.0,
   "min_corners_before_finish": 3,
+  "perception_join_timeout_s": 2.0,
   "finish_radius_m": 0.35
 }

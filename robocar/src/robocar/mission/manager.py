@@ -54,6 +54,7 @@ class FailsafeReason(Enum):
     SIGN_TIMEOUT = "sign_timeout"
     ROUTE_ENDED_EARLY = "route_ended_early"
     UNEXPECTED_ERROR = "unexpected_error"
+    ABORTED = "aborted"
 
 
 CRITICAL_FLAGS = (
@@ -175,6 +176,14 @@ class MissionManager:
         except Exception as exc:
             self._enter_failsafe(FailsafeReason.UNEXPECTED_ERROR, now_s, repr(exc))
             raise
+
+    def abort(self, now_s: float, detail: str) -> None:
+        """Interrompe a missão por pedido externo (sinal, limite de tempo): fail-safe `ABORTED`. Terminal: não faz nada."""
+        if self._state is None:
+            raise RuntimeError("a missão ainda não começou: chame start()")
+        if self._state in TERMINAL_STATES:
+            return
+        self._enter_failsafe(FailsafeReason.ABORTED, now_s, detail)
 
     def tick(self, now_s: float) -> TickResult:
         """Um ciclo de controle. Em estado terminal só envia `stop()`; nos demais, exatamente um comando."""
@@ -344,6 +353,7 @@ class MissionManager:
         if mode is not self._mode:
             self._mode = mode
             self._stale_since_s = now_s
+            self._perception.invalidate()
         pose = self._odometry.pose
         self._emit(EventKind.TRANSITION, now_s, (
             ("from", from_name), ("to", to.name), ("reason", reason), ("leg", self._leg),

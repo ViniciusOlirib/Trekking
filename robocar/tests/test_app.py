@@ -1,0 +1,231 @@
+import json
+import shutil
+import threading
+from pathlib import Path
+
+import pytest
+
+from robocar.app import (
+    EXIT_ABORTED,
+    EXIT_FAILSAFE,
+    EXIT_FINISHED,
+    EXIT_INTERNAL_ERROR,
+    build_esp32_app,
+    build_mock_app,
+    check_config,
+    run_app,
+)
+from robocar.bridge.protocol import DriveMode, decode_command
+from robocar.mission import EventKind, FailsafeReason, MissionState
+from robocar.offline import ScenarioProcessor
+from robocar.settings import CONFIG_DIR, ConfigError, VisionConfig, load_vision
+from robocar.signs.factory import resolve_detector_confidence
+
+PROJECT_DIR = CONFIG_DIR.parent
+DEFAULT_SCENARIO = CONFIG_DIR / "scenarios" / "mock_default.json"
+LIMIT_CONFIG_KEYS = ("max_speed_m_s", "max_wheel_rad_s", "encoder_ticks_per_rev")
+
+
+def write_scenario(tmp_path, change=None):
+    data = json.loads(DEFAULT_SCENARIO.read_text(encoding="utf-8"))
+    if change is not None:
+        change(data)
+    path = tmp_path / "scenario.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+def without_sign_at(x_m, y_m):
+    return lambda data: data.update(signs=[sign for sign in data["signs"] if (sign["x_m"], sign["y_m"]) != (x_m, y_m)])
+
+
+def build(tmp_path, monkeypatch, change=None):
+    app = build_mock_app(CONFIG_DIR, write_scenario(tmp_path, change), "sim", threading.Event())
+    written = []
+    original_write = app.device.write
+
+    def recording_write(address, data):
+        written.append(bytes(data))
+        original_write(address, data)
+
+    monkeypatch.setattr(app.device, "write", recording_write)
+    return app, written
+
+
+def run(tmp_path, monkeypatch, change=None, should_stop=lambda: None):
+    app, written = build(tmp_path, monkeypatch, change)
+    return app, run_app(app, should_stop), written
+
+
+def assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written):
+    packets = [decode_command(raw) for raw in written]
+    assert packets and packets[-1].mode is DriveMode.STOP_ESTOP
+
+
+def events_of(app, kind):
+    return [dict(event.fields) for event in app.manager.events if event.kind is kind]
+
+
+def test_the_default_scenario_finishes_the_four_corners_and_leaves_the_esp32_stopped(tmp_path, monkeypatch):
+    app, summary, written = run(tmp_path, monkeypatch)
+    assert summary.state is MissionState.FINISHED and summary.failsafe_reason is None
+    assert summary.exit_code == EXIT_FINISHED and summary.corners_passed == 4
+    assert summary.esp32_mode == "STOP_ESTOP" and 30 < summary.elapsed_s < 120
+    assert not app.perception.alive
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_two_simulated_runs_produce_the_same_event_log(tmp_path, monkeypatch):
+    first, _, _ = run(tmp_path, monkeypatch)
+    second, _, _ = run(tmp_path, monkeypatch)
+    assert first.manager.events == second.manager.events
+
+
+def test_a_prohibition_sign_takes_the_priority_straight_right_left_inside_the_grid(tmp_path, monkeypatch):
+    def prohibit(data):
+        data["signs"][0]["route"] = "no_straight"
+
+    app, summary, written = run(tmp_path, monkeypatch, prohibit)
+    confirmed = events_of(app, EventKind.SIGN_CONFIRMED)[0]
+    assert confirmed["route"] == "no_straight"
+    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (-1.0, 1.1)
+    assert summary.state is MissionState.FINISHED
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_no_left_sends_the_car_straight_first(tmp_path, monkeypatch):
+    def prohibit(data):
+        data["signs"][1]["route"] = "no_left"
+        data["max_duration_s"] = 20.0
+
+    app, summary, written = run(tmp_path, monkeypatch, prohibit)
+    confirmed = events_of(app, EventKind.SIGN_CONFIRMED)[1]
+    assert confirmed["route"] == "no_left"
+    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (-1.0, -1.1)
+    assert summary.exit_code == EXIT_ABORTED and events_of(app, EventKind.FAILSAFE)[0]["detail"] == "max_duration"
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_a_sign_seen_only_at_the_corner_is_recovered_in_corner_wait_sign(tmp_path, monkeypatch):
+    app, summary, written = run(tmp_path, monkeypatch, lambda data: data["signs"][0].update(visible_within_m=0.4))
+    reasons = [dict(event.fields)["reason"] for event in app.manager.events if event.kind is EventKind.TRANSITION]
+    assert "corner_reached_without_sign" in reasons
+    assert summary.state is MissionState.FINISHED and summary.exit_code == EXIT_FINISHED
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_a_corner_that_never_shows_its_sign_trips_the_sign_timeout(tmp_path, monkeypatch):
+    _, summary, written = run(tmp_path, monkeypatch, without_sign_at(-1.0, 4.0))
+    assert summary.state is MissionState.FAILSAFE and summary.failsafe_reason is FailsafeReason.SIGN_TIMEOUT
+    assert summary.exit_code == EXIT_FAILSAFE
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_a_camera_that_disconnects_mid_route_trips_camera_unavailable(tmp_path, monkeypatch):
+    app, summary, written = run(tmp_path, monkeypatch, lambda data: data.update(camera_unavailable_at_s=5.0))
+    assert summary.failsafe_reason is FailsafeReason.CAMERA_UNAVAILABLE and summary.exit_code == EXIT_FAILSAFE
+    assert 5.0 < summary.elapsed_s < 20.0
+    assert not app.perception.alive
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_an_internal_processor_error_exits_with_4_stops_the_car_and_ends_the_thread(tmp_path, monkeypatch):
+    def broken(self, frame, mode):
+        raise ZeroDivisionError("bug do processador")
+
+    monkeypatch.setattr(ScenarioProcessor, "process", broken)
+    app, summary, written = run(tmp_path, monkeypatch)
+    assert summary.exit_code == EXIT_INTERNAL_ERROR
+    assert summary.failsafe_reason is FailsafeReason.UNEXPECTED_ERROR
+    assert not app.perception.alive
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_an_external_stop_request_aborts_with_exit_3_and_stops_the_car(tmp_path, monkeypatch):
+    app, summary, written = run(tmp_path, monkeypatch, should_stop=lambda: "SIGINT")
+    assert summary.failsafe_reason is FailsafeReason.ABORTED and summary.exit_code == EXIT_ABORTED
+    assert events_of(app, EventKind.FAILSAFE)[0]["detail"] == "SIGINT"
+    assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
+
+
+def test_the_scenario_time_limit_aborts_with_max_duration(tmp_path, monkeypatch):
+    app, summary, _ = run(tmp_path, monkeypatch, lambda data: data.update(max_duration_s=2.0))
+    assert summary.exit_code == EXIT_ABORTED and events_of(app, EventKind.FAILSAFE)[0]["detail"] == "max_duration"
+    assert 2.0 <= summary.elapsed_s < 2.1
+
+
+def test_the_max_duration_argument_overrides_the_scenario(tmp_path):
+    app = build_mock_app(CONFIG_DIR, DEFAULT_SCENARIO, "sim", threading.Event(), max_duration_s=1.5)
+    assert app.max_duration_s == 1.5
+    assert build_mock_app(CONFIG_DIR, DEFAULT_SCENARIO, "sim", threading.Event()).max_duration_s == 120.0
+
+
+def test_cleanup_steps_all_run_even_when_the_first_fails(tmp_path, monkeypatch):
+    app, _ = build(tmp_path, monkeypatch)
+    calls = []
+
+    def failing_stop():
+        calls.append("stop")
+        raise OSError("barramento caiu")
+
+    close = app.backend.close
+    monkeypatch.setattr(app.backend, "stop", failing_stop)
+    monkeypatch.setattr(app.backend, "close", lambda: (calls.append("close"), close()))
+    summary = run_app(app, lambda: "SIGTERM")
+    assert "stop" in calls and calls[-1] == "close" and not app.perception.alive
+    assert summary.exit_code in (EXIT_ABORTED, EXIT_FAILSAFE)
+
+
+@pytest.mark.parametrize("change, key", [
+    (lambda data: data.update(inference_latency_s=0.2), "inference_latency_s"),
+    (lambda data: data.update(camera_stall_at_s=1.0), "camera_stall_at_s"),
+])
+def test_simulated_time_refuses_scenarios_that_depend_on_real_time(tmp_path, change, key):
+    with pytest.raises(ConfigError, match=key):
+        build_mock_app(CONFIG_DIR, write_scenario(tmp_path, change), "sim", threading.Event())
+
+
+def test_check_config_mock_lists_every_validated_file_without_importing_torch():
+    lines = check_config("mock", CONFIG_DIR, PROJECT_DIR)
+    assert "vehicle_sim.json OK" in lines and "mission.json OK" in lines and "scenarios/mock_default.json OK" in lines
+    assert "vehicle.json OK" not in lines
+
+
+def test_check_config_esp32_with_the_real_vehicle_names_the_three_pending_keys():
+    with pytest.raises(ConfigError) as caught:
+        check_config("esp32", CONFIG_DIR, PROJECT_DIR)
+    assert all(key in str(caught.value) for key in LIMIT_CONFIG_KEYS)
+
+
+def test_check_config_rejects_a_sign_confidence_below_the_detector_threshold(tmp_path):
+    config_dir = tmp_path / "config"
+    shutil.copytree(CONFIG_DIR, config_dir)
+    mission_path = config_dir / "mission.json"
+    mission = json.loads(mission_path.read_text(encoding="utf-8"))
+    mission["sign_min_confidence"] = 0.3
+    mission_path.write_text(json.dumps(mission), encoding="utf-8")
+    with pytest.raises(ConfigError, match="sign_min_confidence"):
+        check_config("mock", config_dir, PROJECT_DIR)
+
+
+def test_building_the_esp32_app_stops_at_the_config_error_before_opening_any_hardware(tmp_path):
+    config_dir = tmp_path / "config"
+    shutil.copytree(CONFIG_DIR, config_dir)
+    vehicle_path = config_dir / "vehicle.json"
+    vehicle = json.loads(vehicle_path.read_text(encoding="utf-8"))
+    vehicle["max_speed_m_s"]["value"] = None
+    vehicle_path.write_text(json.dumps(vehicle), encoding="utf-8")
+    with pytest.raises(ConfigError, match="max_speed_m_s"):
+        build_esp32_app(config_dir, PROJECT_DIR, threading.Event())
+
+
+def test_the_detector_confidence_comes_from_the_config_or_else_from_the_manifest_without_torch(tmp_path):
+    vision = load_vision(CONFIG_DIR / "vision.json")
+    assert resolve_detector_confidence(vision, PROJECT_DIR) == 0.4
+    manifest = json.loads((PROJECT_DIR / vision.sign_detector.manifest).read_text(encoding="utf-8"))
+    manifest["confidence"] = 0.55
+    manifest_path = Path(tmp_path) / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    detector = vision.sign_detector.__class__(vision.sign_detector.backend, "manifest.json", "cpu", None)
+    from_manifest = VisionConfig(vision.sign_roi, detector)
+    assert resolve_detector_confidence(from_manifest, tmp_path) == 0.55

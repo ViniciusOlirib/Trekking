@@ -40,13 +40,15 @@ class RealSenseCamera:
         self._closed = False
 
     def read(self) -> Frame:
-        """Próximo quadro com profundidade em m. Levanta `CameraTimeoutError` se estourar `frame_timeout_s`."""
+        """Quadro mais recente, com profundidade em m. Levanta `CameraTimeoutError` se estourar `frame_timeout_s`."""
         if self._closed:
             raise CameraUnavailableError("Câmera fechada")
         try:
             frames = self._pipeline.wait_for_frames(self._timeout_ms)
         except RuntimeError as exc:
             raise CameraTimeoutError(f"Nenhum quadro em {self._timeout_ms} ms") from exc
+        while newer := self._pipeline.poll_for_frames():
+            frames = newer
         stamp_s = self._clock()
         depth_m = None
         if self._align is not None:

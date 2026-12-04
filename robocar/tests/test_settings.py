@@ -132,12 +132,13 @@ def test_invalid_prohibition_priority_is_rejected(tmp_path):
         load_navigation(path)
 
 
-def test_unknown_vision_key_is_rejected_but_legacy_keys_are_accepted(tmp_path):
+def test_unknown_vision_key_is_rejected_including_the_former_legacy_keys(tmp_path):
     shutil.copy(CONFIG_DIR / "vision.json", tmp_path / "vision.json")
     assert load_vision(tmp_path / "vision.json").sign_detector.backend == "trained"
-    path = write_modified(tmp_path, "vision.json", lambda data: data.update(surprise=1))
-    with pytest.raises(ConfigError, match="surprise"):
-        load_vision(path)
+    for key in ("surprise", "sign_score", "image_size"):
+        path = write_modified(tmp_path, "vision.json", lambda data, key=key: data.update({key: 1}))
+        with pytest.raises(ConfigError, match=key):
+            load_vision(path)
 
 
 def test_missing_file_and_invalid_json_raise_config_error(tmp_path):
@@ -154,6 +155,7 @@ def test_mission_values_and_types():
     assert mission.sign_confirm_count == 3 and isinstance(mission.sign_confirm_count, int)
     assert mission.sign_depth_range_m == (0.3, 3.0)
     assert mission.finish_radius_m == 0.35
+    assert mission.perception_join_timeout_s == 2.0
 
 
 @pytest.mark.parametrize("key, value", [
@@ -173,6 +175,7 @@ def test_mission_values_and_types():
     ("sign_depth_range_m", [0, 3.0]),
     ("camera_stale_timeout_s", 0.1),
     ("sign_vote_window_s", 0.19),
+    ("perception_join_timeout_s", 0),
 ])
 def test_mission_rule_violations_name_the_key(tmp_path, key, value):
     path = write_modified(tmp_path, "mission.json", lambda data: data.update({key: value}))
@@ -209,3 +212,8 @@ def test_mission_confidence_must_not_be_below_the_detector_threshold():
     with pytest.raises(ConfigError, match="sign_min_confidence"):
         check_mission_compatibility(mission, navigation, mission.sign_min_confidence + 0.1)
     check_mission_compatibility(mission, navigation, mission.sign_min_confidence)
+
+
+def test_simulation_vehicle_config_loads_with_the_test_limits():
+    vehicle = load_vehicle(CONFIG_DIR / "vehicle_sim.json")
+    assert (vehicle.max_speed_m_s, vehicle.max_wheel_rad_s, vehicle.encoder_ticks_per_rev) == (1.0, 40.0, 1000)

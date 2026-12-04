@@ -29,11 +29,16 @@ class FakeManager:
         self._work_s = work_s
         self.starts = []
         self.ticks = []
+        self.aborts = []
         self.state = None
 
     def start(self, now_s):
         self.starts.append(now_s)
         self.state = MissionState.WAIT_TRAFFIC_LIGHT
+
+    def abort(self, now_s, detail):
+        self.aborts.append((now_s, detail))
+        self.state = MissionState.FAILSAFE
 
     def tick(self, now_s):
         self.ticks.append(now_s)
@@ -104,3 +109,23 @@ def test_a_non_positive_period_is_rejected():
     clock = FakeClock()
     with pytest.raises(ValueError, match="period_s"):
         MissionRunner(FakeManager(clock, 1, lambda index: 0.0), 0.0, clock, clock.sleep)
+
+
+def test_should_stop_returning_text_aborts_the_mission_after_that_tick():
+    runner, manager, clock = runner_for(100, lambda index: 0.0)
+    stops = iter([None, None, "SIGINT"])
+    assert runner.run(lambda: next(stops)) is MissionState.FAILSAFE
+    assert len(manager.ticks) == 3
+    assert manager.aborts == [(clock.now_s, "SIGINT")]
+
+
+def test_should_stop_is_ignored_once_the_mission_is_terminal():
+    runner, manager, _ = runner_for(1, lambda index: 0.0)
+    assert runner.run(lambda: "late") is MissionState.FINISHED
+    assert manager.aborts == []
+
+
+def test_a_should_stop_that_stays_quiet_changes_nothing():
+    runner, manager, _ = runner_for(3, lambda index: 0.0)
+    assert runner.run(lambda: None) is MissionState.FINISHED
+    assert manager.aborts == [] and len(manager.ticks) == 3

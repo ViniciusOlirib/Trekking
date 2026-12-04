@@ -21,11 +21,6 @@ I2C_ADDRESS_PATTERN = re.compile(r"0x[0-9a-fA-F]{1,2}")
 I2C_MAX_ADDRESS = 0x77
 BRIDGE_DRIVE_MODES = (DriveMode.VELOCITY_DIFF_RAD_S, DriveMode.ACKERMANN_V_STEER)
 MANEUVER_ROUTES = (Route.STRAIGHT, Route.RIGHT, Route.LEFT)
-VISION_UNUSED_KEYS = frozenset({
-    "image_size", "light_roi", "lane_src_pixels", "warp_size", "lane_boundaries_px",
-    "lane_search_px", "lane_min_rows", "lane_look_row", "meters_per_pixel",
-    "rear_axle_pixel", "white_min", "sign_score", "light_min_area",
-})
 
 
 class ConfigError(ValueError):
@@ -35,13 +30,12 @@ class ConfigError(ValueError):
 class _Section:
     """Leitor estrito de um objeto JSON: cada chave é lida uma vez e `finish` rejeita as sobras."""
 
-    def __init__(self, source: str, data: object, prefix: str = "", ignored: frozenset[str] = frozenset()):
+    def __init__(self, source: str, data: object, prefix: str = ""):
         if not isinstance(data, dict):
             raise ConfigError(f"{source}: '{prefix.rstrip('.') or '<raiz>'}' deve ser um objeto JSON")
         self._source = source
         self._data = data
         self._prefix = prefix
-        self._ignored = ignored
         self._read: set[str] = set()
 
     def _fail(self, key: str, problem: str) -> ConfigError:
@@ -148,12 +142,12 @@ class _Section:
                 for index, item in enumerate(value)]
 
     def finish(self) -> None:
-        unknown = sorted(set(self._data) - self._read - self._ignored)
+        unknown = sorted(set(self._data) - self._read)
         if unknown:
             raise ConfigError(f"{self._source}: chaves desconhecidas em '{self._prefix.rstrip('.') or '<raiz>'}': {unknown}")
 
 
-def _open(path: Path, ignored: frozenset[str] = frozenset()) -> _Section:
+def _open(path: Path) -> _Section:
     source = path.name
     try:
         text = path.read_text(encoding="utf-8")
@@ -163,7 +157,7 @@ def _open(path: Path, ignored: frozenset[str] = frozenset()) -> _Section:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise ConfigError(f"{source}: JSON inválido ({exc})") from exc
-    return _Section(source, data, ignored=ignored)
+    return _Section(source, data)
 
 
 @dataclass(frozen=True)
@@ -443,6 +437,7 @@ class MissionConfig:
     sign_wait_timeout_s: float
     min_corners_before_finish: int
     finish_radius_m: float
+    perception_join_timeout_s: float
 
 
 def load_mission(path: Path = CONFIG_DIR / "mission.json") -> MissionConfig:
@@ -464,6 +459,7 @@ def load_mission(path: Path = CONFIG_DIR / "mission.json") -> MissionConfig:
         sign_wait_timeout_s=root.number("sign_wait_timeout_s", gt=0),
         min_corners_before_finish=root.integer("min_corners_before_finish", ge=1),
         finish_radius_m=root.number("finish_radius_m", gt=0),
+        perception_join_timeout_s=root.number("perception_join_timeout_s", gt=0),
     )
     root.finish()
     if not config.camera_stale_timeout_s > config.perception_period_s:
@@ -506,8 +502,8 @@ class VisionConfig:
 
 
 def load_vision(path: Path = CONFIG_DIR / "vision.json") -> VisionConfig:
-    """Carrega `vision.json`. As chaves legadas de `VISION_UNUSED_KEYS` são aceitas e ignoradas."""
-    root = _open(path, ignored=VISION_UNUSED_KEYS)
+    """Carrega `vision.json`; chave desconhecida é um `ConfigError`."""
+    root = _open(path)
     x0, y0, x1, y1 = root.numbers("sign_roi", 4, ge=0, le=1)
     if not x0 < x1 or not y0 < y1:
         raise ConfigError(f"{path.name}: chave 'sign_roi' deve ser [x0, y0, x1, y1] com x0 < x1 e y0 < y1")

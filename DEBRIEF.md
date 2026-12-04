@@ -1,79 +1,67 @@
-# DEBRIEF.md: Cycle 3, Mission Manager (FSM), confirmação de placas e fail-safe
+# DEBRIEF.md: Cycle 4, percepção em thread, `python -m robocar` e missão offline ponta a ponta
 
 The explanation of the last closed cycle, written by the aide (under planner direction) for the human under `POLARIS.md` section 6.5 after the review is accepted. Rewritten at every close. Earlier debriefs are not kept: the history of all cycles is in `LOGS.md`. Natural language at the level of system logic: no code, and part names as they appear in `SYSTEM.md`.
 
 | | |
 |---|---|
 | Closed | 2026-12-03 |
-| Milestone | M3, completed (pending human confirmation) |
+| Milestone | M4, completed (pending human confirmation) |
 
 ## 1. TL;DR
 
-- A missão roda inteira, offline: espera o verde, lê as placas, faz as curvas sem parar e termina na largada. Em simulação, faz as quatro esquinas em 36,78 s e para a 0,343 m do início.
-- Com a placa confirmada antes da esquina, a curva é contínua. Sem placa, o carro para e espera até 5 s; depois disso, fail-safe.
-- Qualquer causa de fail-safe (enlace, flags do ESP32, câmera, placa sem saída, tempo esgotado) para o carro e não retoma.
-- Para decidir: confirmar M3. O próximo passo é ligar a missão ao `python -m robocar` (C4). As três medidas de `vehicle.json` seguem pendentes com o humano.
+- `python -m robocar --mode mock` roda a missão inteira contra o ESP32 simulado: 4 esquinas em 36,90 s simulados, saída 0.
+- A percepção roda numa thread própria. A inferência de 0,3 s não atrasa o controle, e uma câmera parada é detectada em 1,70 a 1,80 s.
+- Ctrl+C, SIGTERM, exceção ou limite de tempo passam pela mesma limpeza: o carro recebe `STOP_ESTOP` antes de o processo sair.
+- **Não use o carro ainda.** `--mode esp32` está montado, mas nunca rodou. Antes da pista precisam ficar prontos o firmware (`L-004`) e os três valores de `vehicle.json` (`L-012`).
+- Para decidir: confirmar M4. Depois, os dois pré-requisitos acima, e então o checklist de bancada em `robocar/docs/checklist-pista.md`.
 
 ## 2. What was built
 
-### Missão em seis estados
+### Entrypoint e modos
 
-A missão começa esperando o verde. Quando o semáforo autoriza, o navegador é ligado e o carro sai. Entre as esquinas, a missão alterna entre navegar e procurar placa. A procura só acontece numa janela de 0,8 a 2,5 m antes da esquina. Fora dela, a câmera não é lida. A cada ciclo, a missão lê os sensores, atualiza a pose e envia exatamente um comando.
+`python -m robocar` tem dois modos. `mock` (padrão) roda a missão inteira offline. `esp32` liga o carro real, e só segue depois da confirmação `SIM` ou de `--yes`. Sem terminal interativo, o modo `esp32` recusa. `--check-config` valida os JSONs do modo e sai sem abrir nada, e o modo `esp32` aponta as três chaves de `vehicle.json` que faltam.
 
-Só `FINISHED` e `FAILSAFE` são terminais. Depois deles, o carro só recebe parada.
+No `mock`, o tempo pode ser real ou simulado. O simulado é determinístico e roda o teste inteiro em poucos segundos. O real serve para o teste de comportamento sob latência e para o SIGINT e o SIGTERM.
 
-### Esquina com placa e esquina sem placa
+### Montagem e limpeza
 
-A placa é a decisão da esquina, e o navegador segue a regra de cada caso:
+A montagem liga as peças de cada modo, sem abrir hardware antes de validar a configuração. Depois, a missão roda e a limpeza acontece sempre, nesta ordem: o backend manda `STOP_ESTOP`, a percepção é fechada, o backend é fechado. Se uma etapa falhar, as outras ainda rodam.
 
-- **Com placa antes da chegada:** o carro passa a esquina no mesmo ciclo e segue para a saída. A curva é contínua.
-- **Sem placa:** o carro para na esquina e fica parado. Ele repete a leitura até confirmar uma placa. Se o tempo estoura, o fail-safe leva o carro a parar de vez.
+O código de saída diz o desfecho: 0 para missão concluída, 1 para fail-safe por causa de falha, 3 para parada pedida (sinal ou limite de tempo), 2 para configuração ou uso errado, e 4 para exceção. A linha `RESULT` resume o mesmo.
 
-Uma placa vale depois de três votos para a mesma rota numa janela de 1 s. Uma leitura com profundidade fora de 0,3 a 3,0 m não vota. Uma leitura sem profundidade vota normalmente. Cada esquina aceita uma placa só. Depois de passar a esquina, a contagem recomeça.
+### Percepção em thread
 
-### Fim da missão
+Uma thread captura a câmera sem parar e guarda só o quadro mais recente. Outra roda a inferência, sob pedido, sobre esse quadro. O laço de controle nunca espera pela inferência.
 
-A missão termina quando o carro já passou pelo menos três esquinas e está a 0,35 m da largada. Essa checagem roda tanto na navegação quanto na procura de placa. A largada fica a 2,5 m das esquinas de janela, então o fim pode acontecer em qualquer um dos dois estados.
+Um resultado só vale se já existe um quadro mais novo que ele. Assim, uma câmera parada não é disfarçada por uma leitura antiga. Enquanto a câmera entrega quadros, cada quadro novo vira um sinal de vida, e a missão só registra falha de câmera quando os quadros param de fato.
 
-### Fail-safe
+### Modo offline
 
-São onze causas: enlace perdido, erro de I2C, as três flags do ESP32 (parada de emergência, watchdog e falha de encoder), câmera indisponível, câmera parada, placa sem saída, espera de placa estourada, fim da rota antes do mínimo de esquinas e erro inesperado. Em todas, o carro para, o motivo fica registrado e a missão não volta. A parada do próprio ESP32 é a rede de segurança: se o `stop()` falhar, o watchdog de 250 ms ainda para o carro.
-
-Um erro inesperado também é relançado depois do fail-safe. Ele não some em silêncio.
-
-### Câmera parada
-
-A câmera só é checada quando a percepção está ativa. A contagem começa de novo a cada troca de modo. Assim, um longo trecho sem câmera não dispara falha, e a falha só vem se a câmera ficar parada enquanto a missão precisa dela.
-
-### Configuração
-
-Os limiares estão em `config/mission.json`. Na montagem, a missão confere se é compatível com a navegação: a janela mínima de placa precisa ser maior que o raio de chegada à esquina. A confiança mínima do voto também não pode ser menor que a do detector. Um valor fora dessas regras falha com o nome da chave.
-
-### Log
-
-O log de missão registra só eventos: transições, placas confirmadas, esquinas passadas e fail-safe. Não há linha por ciclo. O laço de 50 Hz registra seu atraso no próprio logger, separado dos eventos.
+O modo `mock` troca o mundo físico por quatro peças: relógio simulado, câmera sintética, processador que segue um roteiro de semáforo e placas, e um ESP32 simulado cuja física anda sozinha. O roteiro padrão tem o verde aos 1 s e uma placa em cada esquina. O mesmo roteiro cobre os casos de falha: placa com proibição, espera com recuperação e com estouro de tempo, câmera perdida e erro interno.
 
 ## 3. What differs from the plan
 
-- Com a placa aplicada, o carro passa a esquina sem parar. Antes, ele parava um ciclo. Isso resolve o `L-002`.
-- Ao confirmar a placa na espera, o carro manda uma parada de um ciclo antes de seguir (20 ms). O plano previa o efeito a partir do ciclo seguinte, e a regra fica como estava.
-- O comando de navegação já sai no ciclo em que o verde é confirmado, sem parada extra. Isso mantém a regra de nunca parar entre o verde e a chegada.
-- Foram acrescentados à interface o valor da melhor confiança de uma placa confirmada e o contador de erros de CRC vindos do ESP32. Os dois alimentam o log.
+- Um resultado de inferência só é entregue depois de um quadro mais novo. O plano devolvia o resultado assim que ficava pronto, e com a câmera parada isso atrasava a falha para 2,10 s, fora do limite. Com a câmera viva, o custo é de um quadro (cerca de 33 ms).
+- O relógio do modo `real` começa na montagem, e não no relógio do sistema. Os tempos do roteiro e os limites viram relativos ao início, não à hora do computador.
+- No modo `sim`, a câmera entrega um quadro por passo do relógio, e o laço espera a percepção antes e depois de cada passo. Assim cada tick usa um quadro do instante atual. Latência de inferência e câmera parada são recusadas no modo `sim`.
+- O resultado da missão diz `reason=aborted` tanto para Ctrl+C quanto para o limite de tempo. O motivo exato só aparece no log (`L-014`).
+- Os testes do modo `esp32` rodam em processo, com peças falsas. Nenhum teste chama o hardware de verdade.
 
 ## 4. What is still open
 
-- A missão ainda não roda no carro: não há ponto de entrada, nem montagem a partir dos configs. Isso é o C4 (`L-003`).
-- A percepção roda no ciclo de controle. O custo na Raspberry Pi não foi medido, e a versão em thread ainda não existe (`L-003`).
-- A RealSense e os limiares de semáforo e placa só serão validados na pista (`L-003`, `L-009`).
-- Os três valores `null` de `vehicle.json` seguem pendentes com o humano, sem ID no `LATER.md`.
-- O firmware ainda não implementa o contrato (`L-004`). Os testes usam o simulado como referência.
-- O raio da roda no modelo Gazebo (`L-006`) segue aberto. O backend Gazebo é o C5 (`L-005`).
-- Novos no backlog: `L-013`, separar tipos e eventos do `manager.py` (382 linhas). `L-010` foi atualizado com o comando de pytest do README. `L-011` segue para limpar as chaves legadas de `vision.json`.
+- `--mode esp32` nunca rodou. A montagem real (I2C, RealSense, detector treinado) não foi exercitada, por regra do projeto.
+- O firmware ainda não implementa o contrato (`L-004`). Sem isso, o carro não se move com o modo `esp32`.
+- Os três valores `null` de `vehicle.json` seguem com o humano (`L-012`). Sem eles, o modo `esp32` recusa a configuração.
+- Precisão do detector de placas e do semáforo, e a latência real da percepção na Raspberry Pi, só se medem na pista (`L-009`).
+- Dois itens do backlog foram tocados sem fechar: `L-010` (tamanho de `settings.py`, leitura pública de JSON para `offline.py`) e `L-011` (chaves legadas de `vision.json` já removidas; a duplicação `largada_chegada` continua).
+- Novo no backlog: `L-014`, distinguir o motivo de parada no `RESULT`.
+- A suíte leva cerca de 32 s, quase tudo em testes de tempo real.
 
 ## 5. Decisions
 
-- **Percepção inline (D12).** A percepção roda no próprio ciclo de controle, atrás de uma interface. A versão em thread entra no C4, com a mesma interface.
-- **Estado `CORNER_WAIT_SIGN` (D13).** Foi aprovada uma emenda em `PROJECT.md` seção 2. A espera sem placa virou estado próprio, e o cálculo da próxima esquina virou ação da transição de placa confirmada.
-- **Fim por proximidade (D14).** Três esquinas passadas e 0,35 m da largada.
-- **Faixa de profundidade da placa (D15).** Entre 0,3 e 3,0 m. Sem profundidade, a leitura vota.
-- **Travas T1 a T3.** T1: o fim também é checado na janela de placa. T2: a câmera parada só é checada com a percepção ativa. T3: a janela mínima de placa precisa ser maior que o raio de chegada à esquina, e a confiança do voto não pode ficar abaixo da do detector.
+- **D16. Confirmação no modo `esp32`.** O operador digita `SIM`. `--yes` dispensa, e sem terminal interativo o modo recusa.
+- **D17. Configuração de simulação.** `config/vehicle_sim.json` alimenta o modo `mock` e a fixture dos testes.
+- **D18. Tempo.** `--time real` é o padrão. `--time sim` é determinístico e serve para os testes ponta a ponta.
+- **D19. Emenda ao `PROJECT.md`.** A CLI única substitui `--hardware` e `--dry-run` por `--mode esp32` e `--mode mock`.
+- **D20. Chaves legadas.** `vision.json` só aceita `sign_roi` e `sign_detector`. Chave desconhecida agora é recusada, e não ignorada em silêncio.
+- **Travas T1 a T3.** T1: resultado de uma geração antiga nunca é entregue. T2: a câmera parada é medida pela captura, e a inferência lenta não causa falha falsa. T3: o encerramento tem prazo, threads de fundo não seguram o processo, e a câmera não é fechada enquanto uma thread ainda usa.

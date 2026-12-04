@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
-from ..camera.source import CameraSource, CameraTimeoutError, median_depth_m
+from ..camera.source import CameraSource, CameraTimeoutError, Frame, median_depth_m
 from ..settings import CameraConfig
 from ..signs.detector import SignDetector, SignObservation
 from ..traffic_light import StartLightState, TrafficLightDetector
@@ -17,7 +17,10 @@ class PerceptionMode(Enum):
 
 @dataclass(frozen=True)
 class PerceptionSample:
-    """Resultado de um quadro novo. `stamp_s` é o instante do quadro (relógio injetado na câmera)."""
+    """Resultado de um quadro novo. `stamp_s` é o instante do quadro (relógio injetado na câmera).
+
+    `light`, `sign` e `sign_depth_m` vazios significam um quadro novo ainda não processado (batimento da câmera).
+    """
     stamp_s: float
     light: StartLightState | None
     sign: SignObservation | None
@@ -32,6 +35,37 @@ class Perception(Protocol):
         Levanta `CameraUnavailableError` se a câmera não existe ou foi fechada.
         """
 
+    def invalidate(self) -> None:
+        """Descarta pedidos e resultados pendentes: nenhum resultado anterior a esta chamada é devolvido."""
+
+
+class FrameProcessor(Protocol):
+    def process(self, frame: Frame, mode: PerceptionMode) -> PerceptionSample:
+        """Roda só o detector que `mode` pede (`TRAFFIC_LIGHT` ou `SIGNS`) sobre o quadro."""
+
+
+class DetectorProcessor:
+    """`FrameProcessor` sobre os detectores reais de semáforo e de placas."""
+
+    def __init__(self, light_detector: TrafficLightDetector, sign_detector: SignDetector,
+                 camera_config: CameraConfig):
+        self._light_detector = light_detector
+        self._sign_detector = sign_detector
+        self._camera_config = camera_config
+
+    def process(self, frame: Frame, mode: PerceptionMode) -> PerceptionSample:
+        """Levanta `ValueError` em `OFF`."""
+        if mode is PerceptionMode.OFF:
+            raise ValueError("DetectorProcessor.process não aceita o modo OFF")
+        if mode is PerceptionMode.TRAFFIC_LIGHT:
+            return PerceptionSample(frame.stamp_s, self._light_detector.update(frame.bgr, frame.stamp_s), None, None)
+        observation = self._sign_detector.detect(frame.bgr)
+        depth_m = None
+        if observation.selected_box is not None:
+            depth_m = median_depth_m(frame, observation.selected_box, self._camera_config.depth_box_center_fraction,
+                                     self._camera_config.min_valid_depth_pixels)
+        return PerceptionSample(frame.stamp_s, None, observation, depth_m)
+
 
 class InlinePerception:
     """`Perception` que lê a câmera e infere no próprio chamador (sem thread)."""
@@ -39,9 +73,7 @@ class InlinePerception:
     def __init__(self, camera: CameraSource, light_detector: TrafficLightDetector,
                  sign_detector: SignDetector, camera_config: CameraConfig):
         self._camera = camera
-        self._light_detector = light_detector
-        self._sign_detector = sign_detector
-        self._camera_config = camera_config
+        self._processor = DetectorProcessor(light_detector, sign_detector, camera_config)
         self._last_stamp_s: float | None = None
 
     def step(self, mode: PerceptionMode, now_s: float) -> PerceptionSample | None:
@@ -55,11 +87,7 @@ class InlinePerception:
         if self._last_stamp_s is not None and frame.stamp_s <= self._last_stamp_s:
             return None
         self._last_stamp_s = frame.stamp_s
-        if mode is PerceptionMode.TRAFFIC_LIGHT:
-            return PerceptionSample(frame.stamp_s, self._light_detector.update(frame.bgr, frame.stamp_s), None, None)
-        observation = self._sign_detector.detect(frame.bgr)
-        depth_m = None
-        if observation.selected_box is not None:
-            depth_m = median_depth_m(frame, observation.selected_box, self._camera_config.depth_box_center_fraction,
-                                     self._camera_config.min_valid_depth_pixels)
-        return PerceptionSample(frame.stamp_s, None, observation, depth_m)
+        return self._processor.process(frame, mode)
+
+    def invalidate(self) -> None:
+        """Não guarda pedidos nem resultados: nada a descartar."""

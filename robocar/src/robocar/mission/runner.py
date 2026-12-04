@@ -22,12 +22,20 @@ class MissionRunner:
         self._sleep = sleep
         self.overruns = 0
 
-    def run(self) -> MissionState:
-        """Faz `start(clock())` e roda os ciclos até um estado terminal, que devolve. As exceções do `tick` sobem."""
+    def run(self, should_stop: Callable[[], str | None] | None = None) -> MissionState:
+        """Faz `start(clock())` e roda os ciclos até um estado terminal, que devolve. As exceções do `tick` sobem.
+
+        Depois de cada ciclo não terminal, `should_stop()` devolvendo um texto aborta a missão
+        (`manager.abort`) com esse texto como detalhe.
+        """
         deadline_s = self._clock()
         self._manager.start(deadline_s)
         while self._manager.state not in TERMINAL_STATES:
             self._manager.tick(self._clock())
+            reason = should_stop() if should_stop is not None else None
+            if reason is not None and self._manager.state not in TERMINAL_STATES:
+                self._manager.abort(self._clock(), reason)
+                break
             deadline_s += self._period_s
             delay_s = deadline_s - self._clock()
             if delay_s > 0:

@@ -24,11 +24,11 @@ Em um computador com GPU, instale `torch` e `torchvision` da variante CUDA corre
 ## Testes e lint
 
 ```bash
-.venv/bin/python -m pytest -q
+PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider
 .venv/bin/python -m ruff check src tests --no-cache
 ```
 
-O carro só liga depois de preencher os campos `todo` de `config/vehicle.json`: o carregador recusa o arquivo enquanto houver valor nulo.
+O carro real só liga depois de preencher os campos `todo` de `config/vehicle.json`: o carregador recusa o arquivo enquanto houver valor nulo. Os testes e o modo `mock` usam `config/vehicle_sim.json`, com limites de simulação.
 
 ## Missão
 
@@ -43,13 +43,32 @@ O carro só liga depois de preencher os campos `todo` de `config/vehicle.json`: 
 | `FINISHED` | Voltou à largada depois de `min_corners_before_finish` esquinas. |
 | `FAILSAFE` | Link, flags do ESP32, câmera, placa sem saída ou timeout: para o carro e não retoma. |
 
-Com a placa confirmada antes da esquina, a curva é feita sem parar. Os limiares ficam em `config/mission.json`: `sign_min_confidence` decide quais leituras votam e `sign_detector.confidence` em `config/vision.json` decide quais o detector entrega.
+Com a placa confirmada antes da esquina, a curva é feita sem parar. Os limiares ficam em `config/mission.json`: `sign_min_confidence` (0,6) decide quais leituras votam, e `sign_detector.confidence` (0,4) em `config/vision.json` decide quais o detector entrega. A primeira não pode ser menor que a segunda.
 
-A missão completa roda offline sobre o ESP32 simulado:
+A câmera e a inferência rodam em threads próprias, para que uma inferência lenta não atrase o ciclo de 50 Hz.
+
+## Executar
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider tests/test_mission_closed_loop.py tests/test_mission_failsafe.py
+PYTHONPATH=src .venv/bin/python -m robocar --mode mock --time sim
 ```
+
+Roda a missão inteira contra o ESP32 simulado, com o roteiro `config/scenarios/mock_default.json`, e termina com uma linha de resumo:
+
+```text
+RESULT state=FINISHED reason=- elapsed_s=36.90 corners=4 exit=0 esp32_mode=STOP_ESTOP
+```
+
+| Opção | Efeito |
+|---|---|
+| `--mode {mock,esp32}` | `mock` (padrão): ESP32 simulado. `esp32`: carro real, pede a confirmação `SIM` (ou `--yes`). |
+| `--time {real,sim}` | `real` (padrão): relógio do sistema. `sim`: relógio simulado e determinístico, só no `mock`. |
+| `--check-config` | Valida os JSONs do modo e sai, sem acionar nada. |
+| `--scenario`, `--max-duration-s`, `--config-dir` | Roteiro do `mock`, limite de tempo e pasta dos JSONs. |
+
+Códigos de saída: 0 missão concluída, 1 fail-safe, 2 configuração ou uso inválido, 3 interrompida (Ctrl+C, `SIGTERM` ou limite de tempo), 4 erro interno. Todo encerramento envia `STOP_ESTOP`.
+
+O modo `esp32` só move o carro depois de implementado o lado ESP32 do contrato I2C. Siga [docs/checklist-pista.md](docs/checklist-pista.md).
 
 ## Simulação
 

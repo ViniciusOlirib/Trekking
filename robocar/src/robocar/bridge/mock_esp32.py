@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from ..kinematics import rear_wheel_speeds_rad_s
 from ..settings import BridgeConfig, VehicleConfig
+from .backend import RobotStatus
 from .esp32_i2c import Esp32I2cBackend
 from .protocol import (
     COMMAND_REGISTER,
@@ -144,3 +145,18 @@ class MockEsp32Backend(Esp32I2cBackend):
     def __init__(self, bridge: BridgeConfig, vehicle: VehicleConfig, clock: Callable[[], float]):
         self.device = MockEsp32Device(bridge, vehicle, clock)
         super().__init__(self.device, bridge, vehicle, clock)
+
+
+class FreeRunningMockEsp32Backend(MockEsp32Backend):
+    """`MockEsp32Backend` cuja física avança sozinha: cada `read_status` avança o tempo desde a leitura anterior."""
+
+    def __init__(self, bridge: BridgeConfig, vehicle: VehicleConfig, clock: Callable[[], float]):
+        super().__init__(bridge, vehicle, clock)
+        self._last_advance_s: float | None = None
+
+    def read_status(self) -> RobotStatus:
+        now_s = self._clock()
+        if self._last_advance_s is not None and now_s > self._last_advance_s:
+            self.device.advance(now_s - self._last_advance_s)
+        self._last_advance_s = now_s
+        return super().read_status()

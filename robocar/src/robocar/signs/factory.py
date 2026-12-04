@@ -1,8 +1,18 @@
 """Construção explícita do detector aprovado a partir do pacote instalado."""
+import json
 from pathlib import Path
 
 from ..settings import VisionConfig
 from .detector import SignDetector
+
+
+def resolve_detector_confidence(config: VisionConfig, project_dir: Path) -> float:
+    """Limiar do detector: `sign_detector.confidence`, ou o `confidence` do manifesto dos pesos. Não importa `torch`."""
+    confidence = config.sign_detector.confidence
+    if confidence is not None:
+        return confidence
+    manifest_path = Path(project_dir) / config.sign_detector.manifest
+    return json.loads(manifest_path.read_text(encoding="utf-8"))["confidence"]
 
 
 def build_sign_detector(config: VisionConfig, project_dir: Path) -> SignDetector:
@@ -12,7 +22,4 @@ def build_sign_detector(config: VisionConfig, project_dir: Path) -> SignDetector
     if detector_config.backend != "trained":
         raise ValueError("Esta ferramenta requer sign_detector.backend=trained")
     runtime = TrainedSignRuntime(Path(project_dir) / detector_config.manifest, device=detector_config.device)
-    confidence = detector_config.confidence
-    if confidence is None:
-        confidence = runtime.manifest["confidence"]
-    return SignDetector(runtime, confidence=confidence, roi=config.sign_roi)
+    return SignDetector(runtime, confidence=resolve_detector_confidence(config, project_dir), roi=config.sign_roi)
