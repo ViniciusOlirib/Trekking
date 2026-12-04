@@ -7,6 +7,7 @@ import pytest
 from robocar.bridge.protocol import DriveMode
 from robocar.settings import (
     CONFIG_DIR,
+    CmdVelType,
     ConfigError,
     check_mission_compatibility,
     load_bridge,
@@ -14,6 +15,7 @@ from robocar.settings import (
     load_gazebo,
     load_mission,
     load_navigation,
+    load_ros2,
     load_traffic_light,
     load_vehicle,
     load_vision,
@@ -29,6 +31,7 @@ from robocar.signs.detector import Route
     (load_vision, "vision.json"),
     (load_mission, "mission.json"),
     (load_gazebo, "gazebo.json"),
+    (load_ros2, "ros2.json"),
 ])
 def test_real_configs_load(loader, name):
     assert loader(CONFIG_DIR / name) is not None
@@ -46,13 +49,43 @@ def test_navigation_priority_is_typed_routes():
     assert navigation.prohibition_priority == (Route.STRAIGHT, Route.RIGHT, Route.LEFT)
 
 
-def test_real_vehicle_config_names_all_pending_keys_with_todo_text():
+def test_real_vehicle_config_loads_with_the_confirmed_limits():
+    vehicle = load_vehicle(CONFIG_DIR / "vehicle.json")
+    assert (vehicle.max_wheel_rad_s, vehicle.max_speed_m_s, vehicle.encoder_ticks_per_rev) == (21.99, 0.715, 937)
+
+
+def test_vehicle_config_with_null_limits_names_all_pending_keys_with_todo_text(config_dir_with_pending_vehicle):
     with pytest.raises(ConfigError) as error:
-        load_vehicle(CONFIG_DIR / "vehicle.json")
+        load_vehicle(config_dir_with_pending_vehicle / "vehicle.json")
     message = str(error.value)
     for key in ("max_speed_m_s", "max_wheel_rad_s", "encoder_ticks_per_rev"):
         assert key in message
     assert "todo" in message and "preencher" in message
+
+
+@pytest.mark.parametrize("name", ["vehicle.json", "vehicle_sim.json"])
+def test_vehicle_config_has_the_effective_odometry_track(name):
+    vehicle = load_vehicle(CONFIG_DIR / name)
+    assert vehicle.odom_track_width_m > 0
+
+
+@pytest.mark.parametrize("value", [None, 0, -0.1])
+def test_vehicle_rejects_a_missing_null_or_non_positive_odom_track_width(tmp_path, value):
+    data = json.loads((CONFIG_DIR / "vehicle_sim.json").read_text(encoding="utf-8"))
+    data["odom_track_width_m"]["value"] = value
+    path = tmp_path / "vehicle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="odom_track_width_m"):
+        load_vehicle(path)
+
+
+def test_vehicle_rejects_the_absent_odom_track_width_key(tmp_path):
+    data = json.loads((CONFIG_DIR / "vehicle_sim.json").read_text(encoding="utf-8"))
+    del data["odom_track_width_m"]
+    path = tmp_path / "vehicle.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ConfigError, match="odom_track_width_m"):
+        load_vehicle(path)
 
 
 def test_vehicle_config_loads_when_filled(tmp_path):
@@ -155,8 +188,8 @@ def test_missing_file_and_invalid_json_raise_config_error(tmp_path):
 def test_mission_values_and_types():
     mission = load_mission(CONFIG_DIR / "mission.json")
     assert mission.sign_confirm_count == 3 and isinstance(mission.sign_confirm_count, int)
-    assert mission.sign_depth_range_m == (0.3, 3.0)
-    assert mission.finish_radius_m == 0.35
+    assert mission.sign_depth_range_m == (0.6, 3.0)
+    assert mission.finish_radius_m == 0.18
     assert mission.perception_join_timeout_s == 2.0
 
 
@@ -223,10 +256,35 @@ def test_simulation_vehicle_config_loads_with_the_test_limits():
 
 def test_gazebo_config_values_and_rejection_of_unknown_key(tmp_path):
     gazebo = load_gazebo(CONFIG_DIR / "gazebo.json")
-    assert (gazebo.cmd_vel_topic, gazebo.world_name, gazebo.link_timeout_real_s) == ("/cmd_vel", "trekking_mission", 2.0)
+    assert (gazebo.link.cmd_vel_topic, gazebo.world_name, gazebo.link_timeout_real_s) == ("/cmd_vel", "trekking_mission", 2.0)
+    assert (gazebo.link.odom_topic, gazebo.link.cmd_vel_type) == ("/wheel_odom", CmdVelType.TWIST)
+    assert not {"joint_states_topic", "left_rear_joint", "right_rear_joint"} & json.loads(
+        (CONFIG_DIR / "gazebo.json").read_text(encoding="utf-8")).keys()
     data = json.loads((CONFIG_DIR / "gazebo.json").read_text(encoding="utf-8"))
     data["extra"] = 1
     path = tmp_path / "gazebo.json"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(ConfigError, match="extra"):
+        load_gazebo(path)
+
+
+def test_ros2_config_values_and_rejections(tmp_path):
+    ros2 = load_ros2(CONFIG_DIR / "ros2.json")
+    assert (ros2.cmd_vel_topic, ros2.cmd_vel_type, ros2.odom_topic) == ("/cmd_vel", CmdVelType.TWIST, "/odom")
+    stamped = write_modified(tmp_path, "ros2.json", lambda data: data.update(cmd_vel_type="twist_stamped"))
+    assert load_ros2(stamped).cmd_vel_type is CmdVelType.TWIST_STAMPED
+    invalid = write_modified(tmp_path, "ros2.json", lambda data: data.update(cmd_vel_type="twist2"))
+    with pytest.raises(ConfigError, match="cmd_vel_type"):
+        load_ros2(invalid)
+    unknown = write_modified(tmp_path, "ros2.json", lambda data: data.update(surprise=1))
+    with pytest.raises(ConfigError, match="surprise"):
+        load_ros2(unknown)
+    relative_topic = write_modified(tmp_path, "ros2.json", lambda data: data.update(odom_topic="odom"))
+    with pytest.raises(ConfigError, match="odom_topic"):
+        load_ros2(relative_topic)
+
+
+def test_gazebo_config_rejects_twist_stamped_because_the_launch_bridge_publishes_twist(tmp_path):
+    path = write_modified(tmp_path, "gazebo.json", lambda data: data.update(cmd_vel_type="twist_stamped"))
+    with pytest.raises(ConfigError, match="Twist"):
         load_gazebo(path)

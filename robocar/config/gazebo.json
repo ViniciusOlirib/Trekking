@@ -1,13 +1,12 @@
 {
   "cmd_vel_topic": "/cmd_vel",
-  "joint_states_topic": "/joint_states",
+  "cmd_vel_type": "twist",
+  "odom_topic": "/wheel_odom",
+  "startup_timeout_real_s": 60.0,
+  "flush_real_s": 0.2,
   "clock_topic": "/clock",
   "color_topic": "/camera/color/image_raw",
   "depth_topic": "/camera/depth/image_raw",
-  "left_rear_joint": "junta_roda_traseira_esquerda",
-  "right_rear_joint": "junta_roda_traseira_direita",
   "world_name": "trekking_mission",
-  "startup_timeout_real_s": 60.0,
-  "link_timeout_real_s": 2.0,
-  "flush_real_s": 0.2
+  "link_timeout_real_s": 2.0
 }

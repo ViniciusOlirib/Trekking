@@ -4,7 +4,8 @@ import cv2
 import numpy as np
 import pytest
 
-from robocar.settings import CONFIG_DIR, HsvRange, load_traffic_light
+from robocar import traffic_light_cli
+from robocar.settings import CONFIG_DIR, ColorTriplet, HsvRange, load_traffic_light
 from robocar.traffic_light import (
     LampColor,
     StartLightFsm,
@@ -101,8 +102,10 @@ def test_values_in_config_equal_the_original_constants(config):
     assert config.transition_timeout_s == 30.0
     assert config.hsv_ranges.red == (HsvRange((0, 120, 130), (10, 255, 255)), HsvRange((170, 120, 130), (179, 255, 255)))
     assert config.hsv_ranges.yellow == (HsvRange((16, 120, 130), (35, 255, 255)),)
-    assert config.hsv_ranges.green == (HsvRange((36, 100, 100), (85, 255, 255)),)
-    assert (config.morph_kernel_px, config.min_area_px2, config.min_circularity) == (5, 150, 0.65)
+    assert config.hsv_ranges.green == (HsvRange((41, 38, 100), (90, 255, 255)),)
+    assert config.morph_kernel_px == 5
+    assert config.min_area_px2 == ColorTriplet(150, 150, 68)
+    assert config.min_circularity == ColorTriplet(0.65, 0.65, 0.44)
     assert config.aspect_ratio == (0.70, 1.40)
     assert (config.tracking_tolerance_factor, config.tracking_min_tolerance_px) == (0.75, 8)
     assert config.tracking_diameter_ratio == (0.6, 1.6)
@@ -152,3 +155,60 @@ def test_relaxed_green_that_jumps_in_position_restarts_its_count(config):
     moved = feed(fsm, relaxed, LampColor.GREEN, 1, center_x=LAMP_CENTER_X_PX + 120)
     assert not moved.start_authorized
     assert moved.confirmed_frames == 1
+
+
+def tinted_frame(center_xy, radius_px, hsv):
+    frame = np.zeros((*FRAME_SIZE_HW, 3), dtype=np.uint8)
+    bgr = cv2.cvtColor(np.uint8([[hsv]]), cv2.COLOR_HSV2BGR)[0, 0]
+    cv2.circle(frame, center_xy, radius_px, tuple(int(channel) for channel in bgr), -1)
+    return frame
+
+
+def test_dim_bluish_green_led_with_a_seven_pixel_radius_is_detected(config):
+    frame = tinted_frame((LAMP_CENTER_X_PX, LAMP_Y_PX[LampColor.GREEN]), 7, (75, 60, 230))
+    assert len(detect_lamps(frame, config).green) == 1
+
+
+def test_grayish_green_blob_without_red_and_yellow_never_authorizes_the_start(config):
+    detector = TrafficLightDetector(config)
+    blob = tinted_frame((LAMP_CENTER_X_PX, LAMP_Y_PX[LampColor.GREEN]), 12, (70, 45, 180))
+    assert len(detect_lamps(blob, config).green) == 1
+    for index in range(10 * config.confirm_frames.green):
+        state = detector.update(blob, index * FRAME_PERIOD_S)
+        assert not state.start_authorized
+    assert state.phase is StartPhase.WAITING_RED
+
+
+def test_the_relaxed_green_thresholds_do_not_apply_to_red_and_yellow(config):
+    small_red = tinted_frame((LAMP_CENTER_X_PX, LAMP_Y_PX[LampColor.RED]), 6, (0, 255, 255))
+    small_yellow = tinted_frame((LAMP_CENTER_X_PX, LAMP_Y_PX[LampColor.YELLOW]), 6, (25, 255, 255))
+    small_green = tinted_frame((LAMP_CENTER_X_PX, LAMP_Y_PX[LampColor.GREEN]), 6, (60, 255, 255))
+    assert detect_lamps(small_red, config).red == ()
+    assert detect_lamps(small_yellow, config).yellow == ()
+    assert len(detect_lamps(small_green, config).green) == 1
+
+
+def test_the_cli_min_area_override_applies_to_the_three_colors(monkeypatch):
+    seen = []
+
+    class SpyDetector:
+        def __init__(self, config):
+            seen.append(config)
+            raise SystemExit(0)
+
+    class OpenCapture:
+        def __init__(self, index):
+            pass
+
+        def isOpened(self):
+            return True
+
+        def set(self, prop, value):
+            pass
+
+    monkeypatch.setattr(traffic_light_cli, "TrafficLightDetector", SpyDetector)
+    monkeypatch.setattr(traffic_light_cli.cv2, "VideoCapture", OpenCapture)
+    with pytest.raises(SystemExit):
+        traffic_light_cli.main(["--min-area-px2", "99"])
+    assert seen[0].min_area_px2 == ColorTriplet(99, 99, 99)
+    assert seen[0].min_circularity == ColorTriplet(0.65, 0.65, 0.44)

@@ -103,12 +103,12 @@ def test_synthetic_camera_stall_keeps_timing_out_even_when_the_clock_runs():
             camera.read()
 
 
-def test_the_default_scenario_has_four_signs_and_no_faults():
+def test_the_default_scenario_has_ten_signs_and_no_faults():
     scenario = load_scenario(SCENARIO_PATH)
-    assert len(scenario.signs) == 4
+    assert len(scenario.signs) == 10
     assert scenario.green_at_s == 1.0 and scenario.inference_latency_s == 0.0
     assert scenario.camera_unavailable_at_s is None and scenario.camera_stall_at_s is None
-    assert scenario.signs[3].route is Route.RIGHT and scenario.signs[0].visible_within_m is None
+    assert scenario.signs[1].route is Route.RIGHT and scenario.signs[0].visible_within_m is None
 
 
 def write_scenario(tmp_path, change):
@@ -143,7 +143,7 @@ def test_scenario_rule_violations_name_the_key(tmp_path, key, change):
 
 
 def test_two_signs_at_the_same_corner_are_rejected(tmp_path):
-    path = write_scenario(tmp_path, lambda data: data["signs"][1].update(x_m=-1.0, y_m=4.0))
+    path = write_scenario(tmp_path, lambda data: data["signs"][1].update(x_m=1.0, y_m=4.0))
     with pytest.raises(ConfigError, match="mesma esquina"):
         load_scenario(path)
 
@@ -160,8 +160,8 @@ class Rig:
         return self.processor.process(Frame(np.zeros((6, 8, 3), dtype=np.uint8), None, stamp_s), mode)
 
 
-FIRST_CORNER = Corner("esquina_1", -1.0, 4.0)
-UNSIGNED_CORNER = Corner("esquina_3", 6.0, 1.1)
+FIRST_CORNER = Corner("esquina_1", 1.0, 4.0)
+UNSIGNED_CORNER = Corner("esquina_sem_placa", 3.0, 1.1)
 
 
 @pytest.fixture
@@ -181,9 +181,9 @@ def test_the_light_is_red_until_green_at_s_after_the_start_and_green_from_then_o
 def test_the_sign_is_the_one_of_the_current_target_corner(scenario):
     rig = Rig(scenario, FIRST_CORNER)
     sample = rig.process(PerceptionMode.SIGNS)
-    assert sample.sign.route is Route.LEFT and sample.sign.score == 0.9 and sample.sign_depth_m == 1.5
+    assert sample.sign.route is Route.NO_STRAIGHT and sample.sign.score == 0.9 and sample.sign_depth_m == 1.5
     assert sample.sign.selected_box is not None and sample.light is None
-    rig.target = Corner("esquina_x", 1.0, 4.0)
+    rig.target = Corner("esquina_x", 1.0, 1.1)
     assert rig.process(PerceptionMode.SIGNS).sign.route is Route.RIGHT
 
 
@@ -194,10 +194,10 @@ def test_a_corner_without_a_sign_reads_no_detection(scenario):
 
 def test_visible_within_m_hides_the_sign_until_the_car_is_close_enough(scenario):
     near_only = dataclasses.replace(scenario, signs=(dataclasses.replace(scenario.signs[0], visible_within_m=0.4),))
-    rig = Rig(near_only, FIRST_CORNER, pose=Pose(-1.0, 3.0, 0.0))
+    rig = Rig(near_only, FIRST_CORNER, pose=Pose(1.0, 3.0, 0.0))
     assert rig.process(PerceptionMode.SIGNS).sign.route is None
-    rig.pose = Pose(-1.0, 3.7, 0.0)
-    assert rig.process(PerceptionMode.SIGNS).sign.route is Route.LEFT
+    rig.pose = Pose(1.0, 3.7, 0.0)
+    assert rig.process(PerceptionMode.SIGNS).sign.route is Route.NO_STRAIGHT
 
 
 def test_the_inference_latency_calls_the_injected_sleep_before_answering(scenario):

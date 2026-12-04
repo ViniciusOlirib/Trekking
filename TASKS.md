@@ -1,648 +1,262 @@
-# TASKS.md: Cycle 5, Gazebo: URDF, arena com semáforo e placas, `--mode gazebo`
+# TASKS.md: Cycle 7, rota por objetivo, 10 placas no Gazebo e placas da prova (`L-015`)
 
 | | |
 |---|---|
 | Status | CLOSED |
-| Milestone | M5: missão no Gazebo (PROJECT.md seção 7) |
-| Planned | 2026-12-03 |
-| Revision | 2 |
+| Milestone | M7: a missão chega à largada por uma rota de pontos de passagem, obedecendo às placas, com o detector real lendo as 6 placas |
+| Planned | 2026-12-04 |
+| Revision | 5 (rev. 1: escopo aprovado pelo humano em 2026-12-04; rev. 2: calibração da bitola efetiva da odometria (D36) e a falha `link_lost` na largada, aprovadas pelo humano no chat em 2026-12-04: "Sim, calibrar"; rev. 3: calibração pelo perfil de curva da missão, decisão do planejador dentro da aprovação; rev. 4: `finish_radius_m` 0,18, bitola 0,169 e interface do Gazebo em `ogre2`, aprovadas pelo humano no chat em 2026-12-04: "Faça as alterações que forem necessárias"; rev. 5: placa mais próxima na percepção (D37), para a volta com o detector, aprovada pelo humano: "Faça acontecer então") |
 | Coder | Claude Code subagent, Claude Sonnet 5.5, thinking medium |
 | Aide | Claude Code subagent, Claude Haiku 5.5, thinking low |
 
-> Layout: o kit Polaris está na RAIZ do repositório, não em `polaris/`. Todo nome de arquivo do loop (`TASKS.md`, `AGENT.md`, `memory/`, `skills/`) é relativo à raiz. Todo caminho de código abaixo é relativo a `robocar/`, salvo indicação.
+> Layout: o kit Polaris está na RAIZ do repositório. Todo caminho de código abaixo é relativo a `robocar/`, salvo indicação.
+
+## 0000. Revision 5 (2026-12-04): a volta inteira com o detector real
+
+A rev. 4 passou B4 (3/3: chegada 0,207–0,212 m, erro máx. por esquina 0,071–0,075 m). B5 leu certo 7 das 9 esquinas alcançadas e parou em `sign_timeout` na 9ª (log `.colcon/log/mission_20261204_105524.log`). O humano pediu a volta completa lendo as placas ("Faça acontecer então").
+
+Hipótese do planejador: as 2 falhas (esquinas 6 e 9) são as únicas em que a placa da esquina seguinte fica **alinhada atrás**, no mesmo lado e com a face para o carro, a 2,0 m (placa_7 atrás da placa_6) e a 2,9 m (placa_10 atrás da placa_9). `SignDetector.detect` devolve, por quadro, a detecção de **maior score** na ROI, não a mais próxima. Com as duas no quadro, os votos se dividem (`SignVote` não confirma enquanto outra rota empata), e na esquina 6 o `no_left` da placa_7 acabou confirmado já em `CORNER_WAIT_SIGN`. Nas esquinas que passaram, a placa seguinte estava a 5 m ou mais. Na esquina 9 há também a janela que abre ainda antes da curva da esquina 8 (as esquinas estão a 2,2 m e `sign_window_max_m` é 2,5).
+
+- **E1. Confirmar com quadros.** Com o Gazebo headless e `set_pose` (como em `/tmp/claude-1000/s/983965051533/scratchpad/rtest/run.sh`, que grava um quadro de `/camera/color/image_raw`), grave quadros na aproximação das esquinas 6 (carro em x = −3,5; −2,5; −1,8, y = −1,1, rumo leste) e 9 (x = 6, y = −0,6; 0,0; 0,5, rumo norte). Rode o detector real em cada um e registre **todas** as detecções (rótulo, score, caixa, profundidade mediana) e qual o `detect` escolhe. Registre se a hipótese se confirma.
+- **E2. Placa mais próxima (D37).** Se confirmada: a percepção da missão (`src/robocar/mission/perception.py`, não `signs/**`) passa a escolher, entre as detecções aceitas na ROI (`score >= confidence` do detector), a de **menor profundidade mediana**; sem profundidade válida, a de maior área de caixa; empate, maior score. A `SignObservation` que vai para o voto é a dessa detecção. Testes sem ROS (2 detecções de rotas diferentes, a mais próxima vence mesmo com score menor; sem profundidade, área; 1 detecção, como hoje).
+- **E3. Janela da esquina 9.** Se, depois de E2, a esquina 9 ainda falhar por a janela fechar antes da leitura (registre os quadros), pare e relate com números antes de mexer em `mission.json` ou no `manager.py`.
+- **E4. Validação.** B5 (`--signs detector`) até 3 execuções: o objetivo é `FINISHED corners=10` com a verdade de campo OK e as 10 placas confirmadas iguais à D35 (tabela com `route`, `best_score`, `depth_m` por esquina). Depois, 1 execução de B4 (`--signs scripted`) para regressão. O Gazebo tem que estar livre antes de cada execução (nunca encerre um `gz sim` alheio).
+- Excluded continua: `signs/**`, pesos, `vision.json`, `mission.json`, ganhos, física. Uma correção que exija algum deles: pare e relate.
+
+Relatório em 9R5.
+
+## 000. Revision 4 (2026-12-04): chegada, bitola 0,169 e placas visíveis na interface
+
+O que as revs. 1 a 3 mostraram: a bitola ótima fica entre 0,168 e 0,169 m (0,1662 e 0,1791 pioram a volta). Na rev. 1 a odometria errou só ~0,17 m em 34 m (0,5 %), mas a missão termina quando a odometria entra a `finish_radius_m` = 0,35 m da largada, e o limite de chegada é 0,40 m: sobram 5 cm para a odometria. A navegação já usa `goal_tolerance_m` 0,18.
+
+Diagnóstico do planejador sobre as placas: as texturas da foto estão no modelo e no `install`, e a câmera do robô (`ogre2`) as vê (quadro em `/tmp/claude-1000/s/983965051533/scratchpad/rtest/cam_1.9.png`: `no_straight` nítida). A interface gráfica sobe com `--render-engine ogre` (Ogre 1, herdado do projeto original), que não mostra a textura PBR (`albedo_map`) das placas; o humano vê as placas sem a imagem.
+
+- **D1. Chegada.** `config/mission.json` `finish_radius_m`: 0,35 → **0,18** (aprovado pelo humano). Nada mais muda no `mission.json`. Ajuste os testes que dependem do número.
+- **D2. Bitola.** `config/vehicle_sim.json` `odom_track_width_m` = **0,169**, `todo`: "melhor valor entre as calibrações do Cycle 7 (0,1662 no perfil das curvas isoladas e 0,1791 a esterço máximo pioram a volta; 0,169 pelo rumo real da 1ª curva da missão)". O procedimento de calibração e as ferramentas ficam. `docs/checklist-pista.md`: registre que a calibração final se confere pela volta inteira (rumo e posição na chegada), não só pelas curvas isoladas.
+- **D3. Interface do Gazebo.** `sim/trekking_gazebo/launch/spawn_robot.launch.py`: novo argumento `gui_render_engine` (padrão `ogre2`) usado no `--render-engine` da interface; `tools/run_gazebo_mission.sh` aceita `--gui-engine ogre|ogre2` (padrão `ogre2`) e repassa. Teste rápido de que a interface sobe com `ogre2` nesta máquina (processo `gz sim gui` vivo por 20 s e sem erro de render no log; pare-a em seguida). Se `ogre2` falhar na interface, mantenha `ogre` como padrão, registre o erro e pare só este item. README: o comando para assistir.
+- **D4. Validação, com o Gazebo livre** (confira antes de cada execução que nenhum `gz sim` de outra pessoa está no ar; se houver, espere e não o encerre). B4: 3 execuções `--signs scripted`. B5: `--signs detector`, 1 execução (2 se a 1ª falhar por motivo alheio à visão), com as placas confirmadas (`sign_confirmed`: `route`, `best_score`, `depth_m`) comparadas com a tabela D35.
+- Paradas: as de 8 e 8R. A verdade de campo continua: até 0,30 m por esquina, chegada a no máximo 0,40 m, folga acima de 0,02 m.
+
+Escopo: `config/mission.json` (só D1), `config/vehicle_sim.json` (só D2), o launch e o roteiro (D3), testes, README, checklist. Relatório em 9R4.
+
+## 00. Revision 3 (2026-12-04): calibrar no perfil de curva da missão
+
+A rev. 2 mostrou (9R) que a bitola efetiva do carro simulado depende do esterço (0,1719 m a 0,30 rad; 0,1741 a 0,40; 0,1791 a 0,5236) e que o valor medido a esterço máximo piora a missão (chegada a 6,1 m). A estimativa pelo rumo real da 1ª curva da missão dá ~0,169 m, e o erro de rumo da rev. 1 (−0,023 rad na perna leste depois de ~3,1 rad de curvas) bate com uma bitola de ~0,169 contra a geométrica 0,168. Decisão do planejador: a constante é medida **no perfil de esterço que a missão usa**, que é também o que o carro real fará na pista (dar voltas no percurso e comparar com o rumo real). A B8 da rev. 2 fica aceita como está.
+
+- **C1. Calibração no perfil da missão.** Volte `odom_track_width_m` do `vehicle_sim.json` para 0,168 antes de medir. Rode 2 missões `--signs scripted` **só para calibrar** (não contam para B4), gravando `/joint_states` (rodas traseiras) e a pose real do Gazebo, de forma passiva (sem publicar nada; pode ser um modo `record`/`analyze` do `calibrate_odom_track.py` ou um gravador ao lado do roteiro). Para cada uma das 10 curvas (janela de curva definida pelo rumo real, de quando ele começa a mudar até estabilizar, ou entre esquinas; registre o critério): `b_i = |Δs_R − Δs_L| / |Δθ_real|`. `b_eff = Σ|Δs_R − Δs_L| / Σ|Δθ_real|` sobre as 10.
+  - Portão: as 2 execuções dão `b_eff` a menos de 1 % uma da outra; `b_eff` entre 0,160 e 0,180 m; registre `b_i` de cada curva (mín., máx., a única curva à direita separada). Falhou: pare e relate.
+  - Passou: grave a média, a 0,1 mm, no `vehicle_sim.json` com `todo` (data, ferramenta, método "perfil da missão", números). O procedimento de esterço fixo (rev. 2) continua no código como diagnóstico.
+- **C2. Mock coerente.** O `MockEsp32Device` passa a gerar a diferença de ticks entre as rodas com `odom_track_width_m` (o mock representa um carro já calibrado), para a odometria do `mock` não sub-registrar o giro. Teste. Se isso exigir mais que essa troca, pare e relate.
+- **C3. Validação.** Com o valor gravado: B4 (3 execuções novas) e B5, como na rev. 1. Ainda falhou a verdade de campo: pare e relate como em 8R, com o erro por esquina comparado à rev. 1 e à rev. 2.
+- **C4. Docs.** `docs/checklist-pista.md`: a calibração no carro real é feita no perfil de curva do percurso (voltas guiadas pela própria missão ou curvas reais da pista), não a esterço fixo; o esterço fixo fica como checagem.
+
+Escopo: o da rev. 2 mais `src/robocar/bridge/mock_esp32.py` (só C2) e seus testes. Paradas: as de 8 e 8R. O relatório vai em 9R3.
+
+## 0. Revision 2 (2026-12-04): o que muda
+
+A rev. 1 parou em B4 (9.5): rota e ordem certas, mas a odometria de rodas erra o rumo nas curvas e a pose real termina a 0,49–0,50 m da largada (limite 0,40), com 0,302 m numa esquina (limite 0,30). Uma execução caiu em `link_lost` (0,323 s sem `/wheel_odom` em `WAIT_TRAFFIC_LIGHT`). O humano aprovou:
+
+1. **D36. Bitola efetiva da odometria.** Nova chave `odom_track_width_m` no `VehicleConfig`, usada **só** pela integração do rumo na odometria de rodas (`odometry.py` e o nó de encoders). A bitola geométrica `track_width_rear_m` continua em tudo o mais (`kinematics.py`, `gazebo_truth.py`, URDF). É a calibração padrão de odometria por rodas (tipo UMBmark): o carro real faz a mesma na pista.
+   - `vehicle_sim.json`: ganha `odom_track_width_m` com o valor **medido** pelo procedimento de 5.4; nenhuma outra chave muda.
+   - `vehicle.json`: ganha `odom_track_width_m` = o `track_width_rear_m` dele (0,168), com `todo` "calibrar na pista (docs/checklist-pista.md)". Nenhuma outra chave muda.
+   - A chave é obrigatória (`gt=0`) e aparece no `--check-config`.
+2. **Falha na largada.** Achar a causa do buraco de 0,32 s no `/wheel_odom` e corrigi-la sem mexer em `link_timeout_s` (0,25), na física nem no período do nó (0,02 s).
+3. **B1.b.** O desvio de 9.3 está aceito: com só a chegada como meta, norte e leste custam 9,6 m e o empate vai para `prohibition_priority` (leste). O caso de teste do coder substitui o do texto.
+
+As travas de verdade de campo não mudam. A rev. 1 (seções 1 a 9) continua valendo, com as mudanças abaixo; o relatório da rev. 1 fica em 9 e o da rev. 2 vai em 9R.
+
+### 0.1 Critérios novos
+
+- **B7. Calibração (5.4).** `tools/calibrate_odom_track.sh` roda 2 vezes no Gazebo e dá, em cada uma, `b_left`, `b_right`, `b_eff` e a deriva de rumo nas retas.
+  - Portão: `b_left` e `b_right` diferem menos de 2 % entre si; as 2 execuções dão `b_eff` a menos de 1 % uma da outra; a deriva de rumo nas retas fica abaixo de 0,005 rad/m; `b_eff` fica entre 0,143 e 0,193 m (±15 % de 0,168).
+  - Falhou um portão: **pare e relate** (não é um erro de escala, e a chave não resolve).
+  - Passou: `odom_track_width_m` do `vehicle_sim.json` = média das 2, arredondada a 0,1 mm; o `todo` registra data, ferramenta e os números.
+- **B8. Largada.** Causa do `link_lost` registrada com números (intervalos de chegada do `/joint_states` e do `/wheel_odom` em tempo de parede e de simulação na janela antes do verde) e corrigida. Prova: 5 subidas seguidas do roteiro até o verde sem `link_lost` (podem ser as 3 de B4 + B5 + 1 extra, ou um modo curto do roteiro que só espera o verde).
+- **B9. Testes da chave.** `odometry.py` usa `odom_track_width_m` no rumo (teste: com bitola efetiva ≠ geométrica, o yaw integrado segue a efetiva); `load_vehicle` rejeita a chave ausente ou ≤ 0; `kinematics.py` e `gazebo_truth.py` continuam na geométrica (teste ou `grep` registrado).
+- **B4 e B5** como na rev. 1, refeitos com o valor calibrado: 3 execuções `--signs scripted`, depois `--signs detector`.
+
+### 0.2 Escopo novo (soma ao 4)
+
+**Create:** `tools/calibrate_odom_track.py` (nó ROS 2 com `rclpy` importado dentro de `main`, como o `encoder_odom_node.py`; a matemática em funções puras testáveis sem ROS) e `tools/calibrate_odom_track.sh` (sobe o Gazebo headless como o `run_gazebo_mission.sh`, com o mesmo `trap` e `pgrep` limpo no fim); `tests/test_calibrate_odom_track.py`.
+
+**Modify:** `src/robocar/settings.py`, `src/robocar/odometry.py`, `tools/encoder_odom_node.py`, `config/vehicle.json` e `config/vehicle_sim.json` (só a chave nova), `tests/test_odometry.py`, `tests/test_settings.py` (ou onde `load_vehicle` é testado), `tests/test_layout.py`, `tests/test_encoder_odom_node.py`, `tools/run_gazebo_mission.sh` (se a correção de B8 estiver nele), `docs/checklist-pista.md` (procedimento da calibração no carro real), `README.md`, `docs/contrato-ros2.md` (uma linha: no Gazebo, o nó usa a bitola efetiva).
+
+**Continua Excluded:** a física, o URDF, `gazebo.json`, `link_timeout_s`, ganhos, velocidades e tolerâncias do `navigation.json`, `mission.json`, `vision.json`, as outras chaves de `vehicle*.json`.
+
+### 5.4 Procedimento de calibração (D36)
+
+- **Onde.** O carro é posto por `set_pose` (como na sondagem da rev. 4 do Cycle 6) num trecho aberto da arena onde as manobras abaixo não encostam em bloco nem meio-fio; registre a pose escolhida e por quê.
+- **Manobra** (comandada por `/cmd_vel`, sem a missão): 4 curvas de 90° à esquerda, depois 4 à direita, no esterço e na velocidade das curvas da missão (os do guiamento nas esquinas; registre os valores e de onde vieram), com 1 m de reta entre elas; mais 2 retas de 2 m para a deriva. Se não houver espaço para isso, use giros completos no mesmo esterço e registre.
+- **Medida.** De `/joint_states` (rodas traseiras): `Δs_R − Δs_L = r·(Δφ_R − Δφ_L)` em cada curva; da pose real do Gazebo (o mesmo `gz topic` do `gz_pose_trace.py`): `Δθ_real` da mesma curva, entre instantes casados em tempo de simulação. `b = Σ(Δs_R − Δs_L) / Σ Δθ_real`, por lado (`b_left`, `b_right`) e no total (`b_eff`). Deriva nas retas: `Δθ_real` por metro.
+- **Saída.** Uma linha `CALIB b_left=... b_right=... b_eff=... straight_drift_rad_per_m=... turns=8` e um CSV no `.colcon/log/`.
+- **Carro real** (`docs/checklist-pista.md`): o mesmo princípio, sem Gazebo: N voltas no esterço das curvas para cada lado, rumo real medido no chão (marcas ou fita), ticks do ESP32 → `b_eff`; escrever no `vehicle.json`. Curto e prático.
+
+### 6R. Passos da rev. 2
+
+- [x] **R1. Chave e odometria** — `settings.py`, `odometry.py`, `encoder_odom_node.py`, os 2 `vehicle*.json` (no sim, provisoriamente = 0,168 até R2), testes. Test: B9 e a suíte.
+- [x] **R2. Calibração** — 5.4; B7 (2 execuções). Escreve o valor no `vehicle_sim.json`.
+- [x] **R3. Largada** — B8: medir, achar a causa, corrigir.
+- [ ] **R4. Gazebo** — `ros2 daemon stop`; B4 (3×) e B5, com `pgrep` vazio depois de cada uma.
+- [x] **R5. Documentação e verificação** — checklist, README, contrato; seção 7 com as linhas da rev. 2 abaixo.
+
+### 7R. Verificação (soma ao 7)
+
+```bash
+bash robocar/tools/calibrate_odom_track.sh                                                       # CALIB ... (x2), portões de B7
+git diff -U0 -- robocar/config/vehicle.json robocar/config/vehicle_sim.json                      # só a chave odom_track_width_m entra
+git diff --quiet -- robocar/sim/robot_description robocar/sim/trekking_gazebo/launch robocar/sim/trekking_gazebo/worlds/trekking.sdf robocar/config/mission.json robocar/config/vision.json robocar/config/bridge.json robocar/config/gazebo.json robocar/src/robocar/signs robocar/src/robocar/kinematics.py && echo intactos
+```
+
+### 8R. Paradas novas (somam ao 8)
+
+- Um portão de B7 falha: pare e relate os números (não grave valor nenhum).
+- B8 só se resolve mudando `link_timeout_s`, o período do nó, a física ou o `mission/manager.py`: pare e relate a causa.
+- Com o valor calibrado, B4 ainda falha a verdade de campo: pare e relate como na rev. 1 (pose, eventos, números por esquina, comparação com a rev. 1).
 
 ## 1. Brief
 
-- **What:**
-  - URDF: raio da roda 0,0325 m (`L-006`), aviso `gz_frame_id` resolvido (`L-008`) e câmera RGB-D com a geometria da D435i.
-  - Mundo derivado `trekking_mission.sdf`, gerado por script a partir de um roteiro, com:
-    - o sistema de sensores;
-    - um semáforo de 3 lâmpadas empilhadas, acionado pela missão;
-    - placas direcionais nas esquinas do percurso, com texturas geradas por script.
-  - `GazeboBackend` (`RobotBackend`) e `GazeboCamera` (`CameraSource`) sobre ROS 2 Jazzy, atrás de um transporte injetável.
-  - `python -m robocar --mode gazebo`, com exatamente o mesmo núcleo: `MissionManager`, `CircuitNavigator`, `WheelOdometry`, `ThreadedPerception`, `MissionRunner` e `run_app`.
-  - Um roteiro reproduzível, `tools/run_gazebo_mission.sh`: compila, sobe o Gazebo sem interface gráfica, roda a missão, encerra tudo e imprime o `RESULT`.
-- **Why now:** é o M5, o último marco do roadmap (`L-005`, `L-006`, `L-008`).
-- **Result:**
-  - No Gazebo Harmonic sem interface gráfica, o mesmo núcleo espera o verde lido pelo detector HSV real, percorre as 4 esquinas com curvas Ackermann e termina em `FINISHED` na largada.
-  - Com placas roteirizadas, isso é obrigatório. Com o detector YOLO real nas texturas, o resultado é medido e registrado (D22).
-  - Os 403 testes offline seguem rápidos e sem ROS 2.
-- **Fatos verificados no planejamento:**
-  - `.venv` (Python 3.12.3) + `source /opt/ros/jazzy/setup.bash` importa `rclpy`, `sensor_msgs`, `geometry_msgs` e `rosgraph_msgs` com numpy 2.5.5 e torch 2.7.1+cpu. Só faltou `PyYAML`, testado com 6.0.4 numa pasta temporária.
-  - Gazebo Sim 8.15.0, com `ros_gz_bridge`, `ros_gz_sim` e `ros_gz_image` instalados.
-  - A máquina tem 8 núcleos e 7 GB de RAM, e o renderizador por GPU ainda não foi verificado. Por isso a renderização sem interface gráfica é sondada no S1.
-- **Observação:** `_para_revisar_excluir/` não está mais na raiz do repositório. Presumo que você o tenha movido. Este ciclo não depende dele, e a nota de memória da quarentena será atualizada no fechamento.
-- **Decisions requested:**
-  - **D21. Texturas das placas.**
-    - Geradas por script, no estilo das placas de regulamentação do CTB: círculo azul com seta branca (vire à esquerda, vire à direita, siga em frente) e círculo branco com borda vermelha, seta preta e barra vermelha (as três proibições).
-    - Antes de ir ao Gazebo, passam por uma barreira offline: o detector real (`TrainedSignRuntime`) precisa acertar a classe de cada textura em 3 escalas de perspectiva.
-    - Se você tiver imagens ou fotos das placas oficiais da prova, elas substituem as geradas e passam pela mesma barreira.
-    - *Recomendo:* texturas geradas mais a barreira, trocando pelas oficiais quando houver.
-  - **D22. Critério de aceite do detector de placas no Gazebo.**
-    - É obrigatório `FINISHED` com `sign_source: "scripted"`: placas roteirizadas, semáforo e navegação reais.
-    - A execução com `sign_source: "detector"` (YOLO real nas texturas) é obrigatória de rodar e registrar: confirmações por esquina, falsos positivos, resultado.
-    - Uma falha do detector vira item do LATER, sem bloquear o M5. Os pesos foram validados só em imagens sintéticas (manifesto) e não podem ser retreinados neste ciclo.
-    - *Recomendo:* aprovar.
-  - **D23. Odometria no Gazebo.**
-    - As posições das juntas das rodas traseiras (`/joint_states`) viram ticks `int32` (`posição / 2π · encoder_ticks_per_rev`) e entram na mesma `WheelOdometry` usada com o ESP32.
-    - O `/odom` do plugin Ackermann só é usado como diagnóstico no roteiro, para comparar a pose final.
-    - *Recomendo:* aprovar. Assim o núcleo é literalmente o mesmo.
-  - **D24. Relógio da missão no Gazebo.**
-    - O relógio e o `sleep` do laço seguem o tempo simulado (`/clock`). Assim os timeouts valem em tempo de física mesmo com o fator de tempo real abaixo de 1, o que é provável sem GPU.
-    - Uma guarda em tempo real detecta o Gazebo parado e dispara `LinkLostError` (5.3).
-    - *Recomendo:* aprovar.
-  - **D25. `.venv` × ROS 2.**
-    - Um único `.venv`. O modo `gazebo` roda com `source /opt/ros/jazzy/setup.bash && .venv/bin/python -m robocar --mode gazebo`.
-    - Um novo `requirements-gazebo.txt` (`PyYAML==6.0.4`) é instalado só onde houver ROS 2.
-    - O `PYTHONPATH` do ROS entra antes do `site-packages` do venv, mas não contém `numpy`, `torch` nem `cv2`, e a sondagem confirmou as versões do venv. O `--check-config --mode gazebo` repete essa conferência em toda execução (5.5).
-    - `cv_bridge` não é usado: a imagem é convertida com numpy, porque o `cv_bridge` do sistema foi compilado contra o numpy 1.26.
-    - *Recomendo:* aprovar.
-  - **D26. Mundo derivado.**
-    - `trekking.sdf` fica intocado.
-    - `worlds/trekking_mission.sdf` é gerado por `python -m robocar.gazebo_harness generate-world` a partir de `config/scenarios/gazebo_default.json` e versionado.
-    - Um teste confere que o arquivo versionado é igual ao gerado.
-    - *Recomendo:* aprovar.
-  - **D27. Emenda ao `PROJECT.md`.**
-    - Na seção 4.1, `GazeboBackend (ROS 2 /cmd_vel, /odom)` vira `(ROS 2 /cmd_vel, /joint_states, /clock)`.
-    - No critério de sucesso da seção 3, "pela odometria do simulador" vira "pela odometria de rodas sobre as juntas do simulador".
-    - *Recomendo:* aprovar. Eu aplico depois da sua aprovação.
+Hoje a rota é uma lista fixa de esquinas (`navigation.json` `waypoints`), e cada placa só reescreve a próxima esquina da lista. As 4 placas do cenário do Gazebo levam o carro para um lado e a lista para outro, e o carro "se perde" até cruzar a largada por acaso. Além disso, o detector real não lê as 3 placas obrigatórias desenhadas em azul (`L-015`): com `--signs detector`, a missão para por tempo na 1ª esquina.
 
-- **Revisão 2 (aprovada pelo humano depois do Report da revisão 1):**
-  - **Objetivo:** só a física da simulação. Na revisão 1, a missão `scripted` deu `FINISHED` pela odometria, mas a pose real do Gazebo terminou em (1,544; 3,581), contra o meio-fio e a 1,9 m da largada.
-  - **O que já se sabe:**
-    - Esterço medido nas juntas com δ = 0,3: interna 0,3416 e externa 0,2672 rad, exatamente o Ackermann ideal. A geometria do esterço está certa.
-    - O raio real é cerca de 8,5% maior que o comandado: escorregamento lateral.
-    - A `WheelOdometry` lê as rodas traseiras, que o plugin gira na velocidade comandada. Por isso ela não vê o escorregamento.
-  - **Fazer:**
-    - corrigir o atrito e o contato dos pneus e do piso, e a coerência entre o plugin e as juntas;
-    - decidir se a velocidade de curva precisa mudar no Gazebo;
-    - acrescentar um critério de verdade de campo (A16 a A19).
-  - **Fora desta revisão:**
-    - núcleo da missão (`src/robocar/mission/**`, `navigation.py`, `odometry.py`, `kinematics.py`), `vehicle.json`, `vehicle_sim.json` e firmware;
-    - as placas azuis no YOLO e a fusão com a IMU, que vão para o LATER (`L-015`, `L-016`). Não redesenhe as texturas.
+Este ciclo:
+
+1. **Rota por objetivo (D33).** Os `waypoints` passam a ser **pontos de passagem obrigatórios**, e o último é a chegada (meta de longo prazo). Em cada esquina, o carro obedece à placa: a obrigatória força a saída; a de proibição só elimina uma opção, e o carro escolhe, entre as saídas permitidas e dentro da grade, a que dá o caminho mais curto (sem retorno) até o próximo ponto de passagem. Empate: `prohibition_priority`. Depois de cada placa, o caminho é recalculado.
+2. **Placas da prova (D34, `L-015`).** As texturas das 6 placas no Gazebo passam a vir da foto das placas da prova enviada pelo humano (aro vermelho, fundo branco, seta preta). Sondagem do planejador (2026-12-04): o detector atual lê as 6 recortadas da foto nas 3 escalas de `tests/test_sign_textures.py`, com score de 0,90 a 0,97 e classe certa; o aro vermelho desenhado pelo gerador dá só 0,41 a 0,77 nas setas laterais. Sem retreino.
+3. **Distribuição de 10 placas (D35).** Uma volta de cerca de 34 m e 10 esquinas que usa os 6 tipos de placa, com um ponto de passagem em (6; −1,1), no Gazebo e no `mock`.
+
+A verdade de campo do Gazebo não muda: até 0,30 m de erro por esquina, chegada a no máximo 0,40 m, folga ao meio-fio acima de 0,02 m. Agora vale para 10 esquinas.
+
+### Rota D35 (frame da arena; o carro larga em (3,5; 4,0) com yaw π, rumo oeste)
+
+| # | Esquina (m) | Chega indo para | Placa (`route`) | Saída esperada |
+|---|---|---|---|---|
+| 1 | (1,0; 4,0) | oeste | `no_straight` | sul (a direita sai da grade) |
+| 2 | (1,0; 1,1) | sul | `right` | oeste |
+| 3 | (−1,0; 1,1) | oeste | `straight` | oeste |
+| 4 | (−6,0; 1,1) | oeste | `left` | sul |
+| 5 | (−6,0; −1,1) | sul | `no_straight` | leste (a direita sai da grade) |
+| 6 | (−1,0; −1,1) | leste | `no_right` | leste, pelo custo até o ponto de passagem (norte seria permitido) |
+| 7 | (1,0; −1,1) | leste | `no_left` | leste, pelo custo (sul seria permitido) |
+| 8 | (6,0; −1,1) | leste | `left` | norte; é o ponto de passagem `passagem_leste_sul` |
+| 9 | (6,0; 1,1) | norte | `straight` | norte |
+| 10 | (6,0; 4,0) | norte | `left` | oeste, até a chegada (3,5; 4,0) |
+
+Sem o ponto de passagem na esquina 8, o caminho mais curto a partir da esquina 6 até a chegada seria virar ao norte, e o carro pularia o leste: é ele que define a rota.
 
 ## 2. Acceptance criteria
 
-- **A1.** `cd robocar && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider` passa **sem** `source` do ROS, sem câmera, sem `/dev/i2c*`, sem `/dev/tty*` e sem Gazebo. Os 403 testes do C4 continuam passando, com só os ajustes de 5.10. Os testes opcionais de 5.9 ficam `skipped`, e a suíte roda em menos de 75 s.
-- **A2.** `cd robocar && .venv/bin/python -m ruff check src tests --no-cache`: zero problemas.
-- **A3.** `GazeboBackend` com transporte falso:
-  - `send` publica `linear = v` e `angular = v·tan(δ)/L`;
-  - rejeita comando fora dos limites com `ValueError`;
-  - `stop` publica `(0, 0)`;
-  - `read_status` converte as posições das juntas traseiras em ticks `int32` com wrap e faz `seq` avançar a cada amostra nova;
-  - sem amostra por mais de `link_timeout_s` (tempo simulado) ou por mais de `link_timeout_real_s` (tempo real), levanta `LinkLostError`;
-  - `close` publica `(0, 0)` antes de encerrar o transporte.
-- **A4.** `GazeboCamera` com amostras falsas:
-  - `rgb8` vira BGR;
-  - `32FC1` vira metros, e `16UC1` vira milímetros × 0,001;
-  - cor e profundidade são pareadas pelo `stamp`;
-  - o timeout vira `CameraTimeoutError`;
-  - um encoding desconhecido levanta `ValueError`;
-  - depois de `close`, `CameraUnavailableError`.
-- **A5.** `gazebo_harness`:
-  - `load_gazebo_scenario` valida o roteiro;
-  - o `TrafficLightSequencer` emite os comandos `gz service` esperados, nos instantes simulados certos;
-  - o mundo gerado é idêntico ao versionado;
-  - a projeção geométrica do centro de cada placa, a 2,5, 1,6 e 0,8 m da esquina, cai dentro de `sign_roi`;
-  - as texturas são determinísticas (hash estável).
-- **A6.** Barreira de texturas (D21): `TrainedSignRuntime` classifica corretamente as 6 texturas em 3 escalas. Roda no `.venv` com torch, sem ROS.
-- **A7.** `colcon build` dos dois pacotes passa. `gz sdf -k` passa sem avisos no URDF expandido (`xacro` → SDF) e em `trekking_mission.sdf`.
-- **A8.** `--check-config --mode gazebo`, com ROS carregado, sai com código 0 e imprime as versões de `numpy`, `torch` e `rclpy` e o caminho de `numpy`, que precisa estar dentro de `.venv`. Sem ROS, sai com código 2 e a mensagem "rode `source /opt/ros/jazzy/setup.bash`".
-- **A9.** `tools/run_gazebo_mission.sh --signs scripted` termina com `RESULT state=FINISHED ... corners=4 exit=0`. O Report registra:
-  - o fator de tempo real;
-  - o tempo simulado;
-  - o instante de `green_confirmed` (depois do verde do sequenciador);
-  - a pose final pela odometria e pelo Gazebo;
-  - o último comando publicado: `Twist` zero.
-- **A10.** `tools/run_gazebo_mission.sh --signs detector` é executado e o Report registra o `RESULT` e os eventos `SIGN_CONFIRMED` por esquina (D22).
-- **A11.** Desligamento seguro no Gazebo: SIGINT durante a missão termina com código 3, e a velocidade do modelo cai a cerca de zero (`|v| < 0.02 m/s` pelo `/odom` em até 1 s simulado). Medido pelo roteiro e registrado no Report.
-- **A12.** Fronteiras:
-  - `rclpy` só é importado em `bridge/gazebo.py`, dentro de função;
-  - `gazebo_harness.py` não importa `rclpy`;
-  - os modos `mock` e `esp32` não importam `rclpy` (verificado em subprocesso por `sys.modules`).
-- **A13.** Os hashes dos pesos conferem com o manifesto. `git -C firmware/trekking-firmware-ESP32 status --short` sai vazio, com HEAD `4d5b183`. `config/vehicle.json` não foi alterado. `grep -rn "time.sleep\|import time" src/robocar/mission` sai vazio.
-
-- **A14.** (Pedido do humano na aprovação.) A semântica de `cmd_vel.angular.z` no plugin `AckermannSteering` do Gazebo Sim 8 está confirmada e registrada no Report:
-  - a fonte é o código ou o header instalado, ou o `gz-sim` 8.15 publicado;
-  - o plugin precisa interpretar o valor como taxa de guinada (`ω = v·tan(δ)/L`), e não como ângulo de esterço;
-  - uma medição no Gazebo confirma: `Twist(v=0.2, ω=0.2·tan(0.3)/0.148245)` por alguns segundos dá raio medido pelo `/odom` igual a `L/tan(0.3)`, com 10% de tolerância, e o sentido é anti-horário (esquerda positiva, REP-103).
-
-  Se o plugin usar ângulo direto ou tiver outra convenção, ajuste só a conversão em `GazeboBackend.send` e registre em 9.3.
-- **A15.** (Pedido do humano na aprovação.) Uma imagem de cor da câmera simulada, com o carro parado na largada, está salva e revisada: o `Chassi.stl` e as rodas não obstruem o campo de visão frontal.
-  - Critério: nenhuma linha da metade superior da imagem tem pixels do próprio carro, e a faixa inferior ocupada pelo carro é no máximo 10% da altura da imagem.
-  - Salve em `robocar/.colcon/log/camera_check.png`, fora do controle de versão, e registre o resultado em 9.2.
-  - Se houver obstrução, aumente `cam_x` ou `cam_z` dentro do que a D435i real permite e registre em 9.3; não altere o `Chassi.stl`.
-
-**Revisão 2:**
-
-- **A16. Geometria do plugin.** `wheel_base`, `wheel_separation` e `kingpin_width` do `AckermannSteering` batem com as posições das juntas das rodas no URDF expandido.
-  - Prova: um teste offline lê o URDF expandido por `xacro` (ou o `.xacro`, com as propriedades resolvidas) e compara as origens das juntas com os parâmetros do plugin, com tolerância de 1e-6.
-  - O teste roda sem ROS. Se precisar de `xacro`, faça `skip` quando ele não estiver disponível e resolva as propriedades em Python.
-  - O mesmo teste confere esses valores contra `vehicle_sim.json` (`wheelbase_m`, `track_width_rear_m`, `track_width_front_m`, `wheel_radius_m`).
-- **A17. Curva em regime.** Com `Twist(v = corner_speed_m_s, ω = v·tan(0,3)/L)` e com `v = cruise_speed_m_s`, o raio pela pose real do Gazebo (ajuste de círculo no eixo traseiro) fica a menos de 3% de `L/tan(0,3)`.
-  - Registre os parâmetros finais de atrito e contato e o raio antes e depois.
-  - A massa total do modelo fica coerente com cerca de 3,1 kg (hoje cerca de 3,27 kg) e é registrada; ajuste só se a diferença importar para o contato.
-- **A18. Verdade de campo da missão.** `tools/run_gazebo_mission.sh --signs scripted`:
-  - termina em `RESULT state=FINISHED ... corners=4 exit=0`;
-  - a pose real do Gazebo (`gz_pose_trace`, eixo traseiro) termina a no máximo 0,40 m de `start_finish`;
-  - a distância entre a pose real e a odometria fica abaixo de 0,30 m em cada esquina deixada e na chegada;
-  - o carro não encosta no meio-fio: a menor folga entre o retângulo do chassi (comprimento e largura do URDF, mais as rodas) e os retângulos dos quarteirões, canteiros e bordas da arena do mundo, ao longo de toda a gravação, é maior que 0,02 m.
-
-  O roteiro calcula e imprime isso como linhas `DIAG ground_truth ...` e sai com código diferente de 0 se algum limite falhar. Para essa checagem, a lógica geométrica fica num módulo Python testado offline (por exemplo em `gazebo_harness.py`).
-- **A19. Repetibilidade.** A18 passa em 3 execuções seguidas. Registre o fator de tempo real de cada uma.
-- **A20.** Continuam valendo:
-  - a suíte offline sem ROS (A1), com os testes novos;
-  - `ruff` (A2);
-  - `gz sdf -k` (A7);
-  - A11 (SIGINT), reexecutado uma vez;
-  - a missão `mock` com `FINISHED`;
-  - A13 (pesos, firmware, `vehicle.json`).
+- **B1. Navegação por objetivo, testes sem ROS (`tests/test_navigation.py`).**
+  - B1.a placa obrigatória força a saída mesmo quando ela aumenta o caminho;
+  - B1.b proibição escolhe a saída de menor custo até o ponto de passagem: em (−1; −1,1) chegando a leste com `no_right`, com o ponto de passagem (6; −1,1) → leste; com só a chegada como meta → norte;
+  - B1.c empate de custo → ordem de `prohibition_priority`;
+  - B1.d nunca escolhe retorno nem saída fora da grade; sem saída válida → `NoValidExitError` (como hoje);
+  - B1.e passar pela esquina de um ponto de passagem avança para o próximo; o último (a chegada, que fica no meio da rua norte) vira alvo final com `goal_tolerance_m` quando o carro entra na rua dela rumo a ela;
+  - B1.f o 1º alvo depois do verde é a esquina à frente da largada pelo rumo inicial: (1; 4);
+  - B1.g a rota D35 inteira, alimentada placa a placa pelo navegador (sem física), visita as 10 esquinas na ordem da tabela e termina com alvo na chegada.
+- **B2. `mock` (`--time sim`).** `mock_default.json` com as 10 placas da tabela: `RESULT state=FINISHED ... corners=10 exit=0`, no tempo simulado.
+- **B3. Placas da prova.** `tests/test_sign_textures.py` passa nas 6 classes nas 3 escalas, **sem `xfail`**. As texturas vêm de `assets/signs/` (recortes da foto; 5.2).
+- **B4. Gazebo, placas roteirizadas.** `tools/run_gazebo_mission.sh --signs scripted`, 3 execuções: `FINISHED corners=10 exit=0` e a verdade de campo OK em cada uma (até 0,30 m por esquina, chegada a no máximo 0,40 m, folga acima de 0,02 m). A ordem das esquinas nos eventos `corner_passed` é a da tabela D35.
+- **B5. Gazebo, detector real (`L-015`).** `tools/run_gazebo_mission.sh --signs detector`, 1 execução (2 se a 1ª falhar por motivo alheio à visão): registrar o resultado, as placas confirmadas (`sign_confirmed` com `route`, `best_score`, `depth_m`) e a verdade de campo. Esperado: `FINISHED corners=10` com a verdade de campo OK. Se falhar por leitura de placa, registre (D22) e siga; não ajuste `mission.json`, `vision.json` nem os pesos.
+- **B6. Sem regressão.** Suíte inteira sem ROS verde em menos de 75 s; `ruff` limpo; `--check-config` dos 4 modos como no Cycle 6; A12 do Cycle 6 vira B4 (o padrão `corners=4` de `tests/test_gazebo_integration.py` passa a `corners=10`).
 
 ## 3. Context
 
-- **Advances:** M5 inteiro (`L-005`, `L-006`, `L-008`).
-- **Invariants at stake:**
-  - **I1:** sem serial.
-  - **I3:** pesos e firmware intocados.
-  - **I4:** os testes usam só o mock ou o transporte falso; o Gazebo só nos testes opcionais e no roteiro.
-  - **I5:** tópicos, juntas, tempos e posições em config.
-- **LATER items addressed:**
-  - `L-005`, `L-006` e `L-008` inteiros;
-  - `L-010`, `L-013` e `L-014` não entram (direção do humano).
-- **Memory to read:**
-  - `memory/runtime/threaded-perception-e-cli.md`;
-  - `memory/mission/fsm-gotchas.md`;
-  - `memory/config/vehicle-json-null-e-fixture.md`;
-  - `memory/quarentena/sim-copias-e-trekking-2026.md` (contexto de `sim/`; a pasta da quarentena não está mais na raiz);
-  - `memory/build/torch-cpu-e-testes.md`;
-  - `memory/build/ruff-i001-e-cache.md`.
-- **Skills to read:** `skills/writing.md` (README e o comentário do roteiro).
-- **Existing code to follow:**
-  - `src/robocar/app.py`: `build_mock_app`, `build_esp32_app`, `check_config`, `run_app`, `MissionApp`;
-  - `src/robocar/__main__.py`: `MODES`, `--time`, sinais;
-  - `src/robocar/bridge/esp32_i2c.py`: validação de limites em `send`;
-  - `src/robocar/bridge/backend.py`: `RobotBackend`, `RobotStatus`, `LinkLostError`;
-  - `src/robocar/camera/source.py`: `Frame`, `CameraSource`;
-  - `src/robocar/offline.py`: `SimClock`/`TimeWaiter`, `ScenarioProcessor`, `load_scenario`;
-  - `src/robocar/mission/perception.py`: `DetectorProcessor`;
-  - `src/robocar/signs/runtime.py` e `src/robocar/signs/factory.py`;
-  - `src/robocar/kinematics.py`: convenção REP-103;
-  - `src/robocar/settings.py`: os `load_*`;
-  - `sim/robot_description/urdf/robot.urdf.xacro`, `sim/trekking_gazebo/launch/spawn_robot.launch.py`, `sim/trekking_gazebo/worlds/trekking.sdf` e `sim/trekking_gazebo/CMakeLists.txt`.
+- `src/robocar/navigation.py`: `CircuitNavigator` (`start`, `set_sign`, `update`, `target`, `_resolve_exit`). A API pública fica; muda a escolha da saída e o que é "rota".
+- `src/robocar/settings.py`: `NavigationConfig` e `load_navigation`. O formato do `navigation.json` não muda (os `waypoints` só mudam de sentido).
+- `src/robocar/mission/manager.py`: `_reached_finish` (raio da chegada e mínimo de esquinas), `CORNER_WAIT_SIGN` sem placa (regra do projeto: toda esquina visitada tem placa).
+- `src/robocar/gazebo_harness.py`: `make_sign_texture`, `generate_models`, `generate_world`, `ScriptedSignDetector`, `sign_pose`.
+- `tests/test_sign_textures.py`: a barreira das texturas.
+- Foto das placas: `/tmp/claude-1000/s/983965051533/scratchpad/placas_foto.png` (588×234; linha de cima: seguir em frente, virar à esquerda, virar à direita; linha de baixo: proibido virar à esquerda, proibido seguir em frente, proibido virar à direita). Os recortes do planejador (`foto_<route>.png`, quadrados, fundo branco) estão na mesma pasta, e o roteiro que os fez é `l015_probe.py`.
 
 ## 4. Scope
 
 **Create:**
 
-- `src/robocar/bridge/gazebo.py`: `JointSample`, `ImageSample`, `GazeboTransport` (Protocol), `GazeboBackend` e `RosGazeboTransport`, com import tardio de `rclpy` (5.3).
-- `src/robocar/camera/gazebo.py`: `GazeboCamera` (5.4).
-- `src/robocar/gazebo_harness.py`:
-  - `GazeboScenario` e `load_gazebo_scenario`;
-  - `TrafficLightSequencer`;
-  - `ScriptedSignDetector`;
-  - `generate_world`;
-  - `make_sign_textures`;
-  - `project_to_image`;
-  - CLI `generate-world` / `make-textures` (5.6).
-- `config/gazebo.json` (5.5) e `config/scenarios/gazebo_default.json` (5.6).
-- `requirements-gazebo.txt` com `PyYAML==6.0.4` (D25).
-- `sim/trekking_gazebo/worlds/trekking_mission.sdf`, gerado (D26).
-- `sim/trekking_gazebo/models/placa_<classe>/` (6 modelos: `model.config`, `model.sdf` e textura PNG gerada) e `sim/trekking_gazebo/models/semaforo_largada/`.
-- `tools/run_gazebo_mission.sh` (5.8).
-- Testes:
-  - `tests/test_gazebo_backend.py`;
-  - `tests/test_gazebo_camera.py`;
-  - `tests/test_gazebo_harness.py`;
-  - `tests/test_sign_textures.py` (A6);
-  - `tests/test_gazebo_integration.py` (opcional, 5.9).
+- `assets/signs/placas_prova.png` (a foto, como veio) e `assets/signs/<route>.png` (6 recortes quadrados, fundo branco), com `assets/signs/README.md` curto: origem (foto das placas da prova, fornecida pelo humano em 2026-12-04) e como os recortes foram feitos.
 
 **Modify:**
 
-- `sim/robot_description/urdf/robot.urdf.xacro`: 5.2.
-- `sim/trekking_gazebo/launch/spawn_robot.launch.py`: 5.2.
-- `sim/trekking_gazebo/CMakeLists.txt`: instala `models/`.
-- `src/robocar/app.py`: `build_gazebo_app` e `check_config("gazebo")` (5.5).
-- `src/robocar/__main__.py`: `--mode gazebo`, com `--scenario` também no gazebo e `--time` recusado no gazebo.
-- `src/robocar/settings.py`: `GazeboConfig` e `load_gazebo` (5.5).
-- `tests/test_layout.py` e `tests/test_cli.py`: 5.10.
-- `README.md` (de `robocar/`): seção "Gazebo" (instalação com ROS, `requirements-gazebo.txt`, roteiro, limites).
+- `src/robocar/navigation.py` (D33) e `tests/test_navigation.py` (B1; testes antigos que dependem de "a placa reescreve a próxima da lista" são reescritos para a semântica nova, sem perder o que testavam de guiamento).
+- `config/navigation.json`: `waypoints` = `[{"name": "passagem_leste_sul", "x_m": 6.0, "y_m": -1.1}, {"name": "largada_chegada", "x_m": 3.5, "y_m": 4.0}]`. Nada mais muda nesse arquivo.
+- `config/scenarios/gazebo_default.json` e `config/scenarios/mock_default.json`: as 10 placas da tabela D35 (no `mock`, mesmo `score`/`depth_m` de hoje); `max_duration_s` do `mock` 240.
+- `src/robocar/gazebo_harness.py`: `make_sign_texture(route)` passa a carregar `assets/signs/<route>.png` e redimensionar para `SIGN_TEXTURE_PX` (o desenho azul sai). O resto do gerador não muda.
+- `sim/trekking_gazebo/models/placa_*/materials/textures/*.png` e `sim/trekking_gazebo/worlds/trekking_mission.sdf`: **regerados** com `python -m robocar.gazebo_harness generate-models` e `generate-world`, nunca à mão.
+- `tests/test_sign_textures.py` (tira o `xfail`), `tests/test_gazebo_harness.py`, `tests/test_offline.py`, `tests/test_app.py`, `tests/test_cli.py`, `tests/test_gazebo_integration.py` e `tests/test_layout.py`: só os números e caminhos que mudam (4 → 10 placas e esquinas, caminho de `assets/signs`).
+- `README.md` e `docs/checklist-pista.md`: como a rota é definida (pontos de passagem + placas) e como montar as placas na pista.
+- `tools/run_gazebo_mission.sh`: o `trap` passa a encerrar também o `gz topic -e` do gravador de pose (hoje sobra um `gz-transport-topic` a cada execução; Review do Cycle 6), por exemplo rodando o pipe num grupo de processos próprio e matando o grupo. `tools/gz_pose_trace.py`: só os 2 avisos de `ruff` (EXE002, F541).
 
 **Excluded:**
 
-- Firmware (`L-004`) e `vehicle.json` (`L-012`).
-- `L-010`, `L-013` e `L-014`.
-- Retreinar ou ajustar os pesos (D22).
-- IMU na missão.
-- Watchdog do lado do Gazebo: o plugin Ackermann mantém o último `Twist`, e isso é documentado.
-- Visualização (RViz e GUI) além de abrir o Gazebo com interface opcional no roteiro (`--gui`).
-- `trekking.sdf` original (D26).
+- Firmware, pesos (`models/signs/*.pt`, `manifest.json`), `signs/**`, `vision.json`, `mission.json`, `bridge.json`, `vehicle*.json`, `traffic_light.json`, `gazebo.json` (o `/wheel_odom` do Cycle 6 fica).
+- URDF, launch e `trekking.sdf` (o mundo base); a física.
+- Ganhos, velocidades e tolerâncias do `navigation.json`.
+- Retreinar o detector.
+- `PROJECT.md` (o planejador aplica a emenda da D33), `SYSTEM.md`, `MEMORY.md`, `memory/`, `LOGS.md`, `LATER.md`.
 
 ## 5. Design
 
-### 5.1 Visão geral
+### 5.1 Navegação por objetivo (`navigation.py`, D33)
 
-```mermaid
-flowchart LR
-    cli(["python -m robocar --mode gazebo"]) -->|"builds"| core["same core: manager, navigator, odometry, ThreadedPerception"]
-    core -->|"Twist v, v·tanδ/L"| transport["RosGazeboTransport (rclpy)"]
-    transport -->|"/cmd_vel"| gz[("Gazebo: Ackermann plugin")]
-    gz -->|"/joint_states → ticks"| transport
-    gz -->|"/clock"| transport
-    gz -->|"RGB-D images"| transport
-    harness["gazebo_harness: light sequencer"] -->|"gz service set_pose"| gz
-```
+- **Grafo.** Nós = cruzamentos `(i, j)` de `street_x_m × street_y_m`; arestas entre vizinhos na grade (como `_resolve_exit` já assume). Estado de busca = `(nó, rumo cardinal)`. Movimentos: frente, esquerda, direita; nunca retorno. Custo = comprimento da aresta em m.
+- **Pontos de passagem.** `config.waypoints` em ordem. Um ponto pode estar num cruzamento (alcançado ao chegar no nó) ou no meio de uma rua (a chegada): alcançado ao percorrer a aresta que o contém rumo a ele; o custo inclui só o trecho até o ponto.
+- **Custo até o ponto** `cost_to_go(nó, rumo, ponto)`: Dijkstra sobre os estados. Sem caminho → infinito.
+- **Escolha da saída** (`set_sign(route)` na esquina-alvo, com o rumo de chegada):
+  - obrigatória → `[route]`;
+  - proibição → as duas manobras não proibidas;
+  - descarta saída fora da grade; se nada sobra → `NoValidExitError`;
+  - escolhe a de menor `comprimento(aresta) + cost_to_go(próximo nó, novo rumo, ponto atual)`; empate (diferença < 1e-6 m) ou ambos infinitos → ordem de `prohibition_priority`.
+  - Se a aresta escolhida contém o ponto de passagem atual e é a chegada, o próximo alvo é a própria chegada (alvo final, `goal_tolerance_m`); senão, o próximo cruzamento.
+- **Avanço.** Ao passar uma esquina (o `passed_corner` de hoje), se ela é o ponto de passagem atual, avança para o próximo.
+- **Início.** `start(pose)`: 1º alvo = cruzamento à frente da largada pelo rumo cardinal do yaw inicial (o mais próximo nesse sentido na mesma rua).
+- **Esquina sem placa:** igual a hoje (`CORNER_REACHED` → `CORNER_WAIT_SIGN` → `SIGN_TIMEOUT`).
+- O guiamento (`_guide`) e os nomes `corner_x{i}_y{j}` não mudam. `loop` continua aceito e `false`.
+- Registre no log (INFO) a escolha: placa, saídas candidatas e custos.
 
-O roteiro (`tools/run_gazebo_mission.sh`) sobe `ros2 launch trekking_gazebo spawn_robot.launch.py headless:=true world:=…/trekking_mission.sdf` e depois roda a CLI. A CLI não sobe o Gazebo. O sequenciador do semáforo é disparado pelo app no início da missão, porque a FSM do semáforo exige ver o vermelho primeiro.
+### 5.2 Texturas da prova (`L-015`, D34)
 
-### 5.2 URDF, mundo e launch
+- Recortes: cada célula da grade 3×2 da foto, centralizada num quadrado branco do lado maior (como o `l015_probe.py` do planejador). Pode usar os recortes do planejador direto ou refazer com o mesmo método; registre o método no `assets/signs/README.md`.
+- `make_sign_texture(route)`: `cv2.imread(ASSETS_DIR / f"{route.value}.png")`, erro claro se faltar, `cv2.resize(..., (SIGN_TEXTURE_PX, SIGN_TEXTURE_PX), INTER_CUBIC)`. Determinística.
+- Constantes e funções do desenho azul que ficarem sem uso saem (`ruff` limpo).
+- Regere modelos e mundo pelo gerador; confira com `gz sdf -k`.
 
-**URDF (`robot.urdf.xacro`):**
+### 5.3 Cenários (D35)
 
-- `wheel_radius` = `0.0325` (`L-006`). Atualize o comentário de 33 mm para 32,5 mm. O plugin Ackermann usa o mesmo `${wheel_radius}`.
-- `L-008`: remova `<gz_frame_id>` do sensor IMU (a missão não usa a IMU). Registre no Report o `frame_id` que o `/camera/imu/data` passa a publicar.
-- **Câmera RGB-D:** `<gazebo reference="camera_link"><sensor name="realsense_rgbd" type="rgbd_camera">`:
-  - `update_rate` 30;
-  - `<topic>/Margarete/camera</topic>`;
-  - `horizontal_fov` 1.2043 rad (69°, cor da D435i);
-  - `image` 640×480 `R8G8B8`;
-  - `clip` 0,1–10 m;
-  - `depth_camera` com clip 0,2–10 m;
-  - `always_on`.
-
-  O sensor olha ao longo de +x do `camera_link`: a pose atual já aponta para frente (`rpy 0 0 0`) a 0,127 m acima do eixo, o que dá cerca de 0,16 m do chão.
-- **`JointStatePublisher`:** adicione `<update_rate>50</update_rate>` se o `gz sdf -k` aceitar. Caso contrário, registre a taxa medida.
-
-**Launch (`spawn_robot.launch.py`):**
-
-- **Novos argumentos:**
-  - `headless` (padrão `false`): quando `true`, `gz_args` vira `-r -s --headless-rendering -v2 <world>`;
-  - `world` (padrão continua `trekking.sdf`).
-- **`GZ_SIM_RESOURCE_PATH`:** também `share/trekking_gazebo/models`.
-- **Ponte:** acrescente
-  - `/Margarete/camera/image@sensor_msgs/msg/Image[gz.msgs.Image` → remap `/camera/color/image_raw`;
-  - `/Margarete/camera/depth_image@sensor_msgs/msg/Image[gz.msgs.Image` → remap `/camera/depth/image_raw`;
-  - remap de `/Margarete/joint_states` para `/joint_states`.
-
-  As pontes existentes ficam.
-
-**Mundo derivado (`trekking_mission.sdf`, D26):** é gerado e contém:
-
-- tudo de `trekking.sdf`;
-- os plugins `gz-sim-sensors-system` (`render_engine` `ogre2`) e `gz-sim-imu-system`;
-- `<include>` do modelo `semaforo_largada`, em `(2.0, 4.40)`, virado para leste, de frente para o carro na largada. Tem um poste e 3 lâmpadas apagadas de 0,06 m de diâmetro (cinza escuro), empilhadas verticalmente a 0,25/0,34/0,43 m (verde, amarelo, vermelho, de baixo para cima), sem colisão;
-- 3 modelos "lâmpada acesa" (esfera emissiva de 0,062 m: vermelha (1,0,0), amarela (1,0,85,0), verde (0,1,0)), começando em `z = -1` (enterrados). O sequenciador os move para a frente da lâmpada correspondente;
-- para cada placa do roteiro, um `<include>` de `placa_<classe>`: face quadrada de 0,20 m com a textura, centro a 0,30 m do chão, poste, sem colisão. A pose é calculada por `sign_pose(corner, approach_heading)` (5.6).
-
-**Modelos:** `sim/trekking_gazebo/models/` com `model.config` e `model.sdf` de cada um. A textura entra por `<pbr><metal><albedo_map>materials/textures/<classe>.png</albedo_map>`, com caminho relativo ao modelo. A `CMakeLists.txt` instala `models`.
-
-### 5.3 `GazeboBackend` e transporte (`bridge/gazebo.py`)
-
-```python
-@dataclass(frozen=True)
-class JointSample:
-    stamp_s: float                      # tempo simulado do header
-    positions_rad: Mapping[str, float]  # nome da junta → posição
-
-@dataclass(frozen=True)
-class ImageSample:
-    stamp_s: float; width: int; height: int; encoding: str; step: int; data: bytes
-
-class GazeboTransport(Protocol):
-    def publish_cmd(self, linear_m_s: float, angular_rad_s: float) -> None: ...
-    def latest_joints(self) -> JointSample | None: ...
-    def joints_received_real_s(self) -> float | None: ...   # instante monotônico real da última amostra
-    def latest_images(self) -> tuple[ImageSample | None, ImageSample | None]: ...   # (cor, profundidade)
-    def wait_for_images(self, after_stamp_s: float, real_timeout_s: float) -> bool: ...
-    def now_s(self) -> float: ...                            # tempo simulado (/clock)
-    def wait_until(self, deadline_s: float, real_timeout_s: float) -> bool: ...  # TimeWaiter
-    def close(self) -> None: ...
-
-class GazeboBackend:   # implementa RobotBackend
-    def __init__(self, transport: GazeboTransport, gazebo: GazeboConfig, bridge: BridgeConfig,
-                 vehicle: VehicleConfig, real_clock: Callable[[], float]): ...
-```
-
-- **`send(cmd)`:**
-  - valida como o `Esp32I2cBackend` (`ValueError` para `|v| > max_speed_m_s` ou `|δ| > max_steer_rad`);
-  - publica `linear = v` e `angular = v·tan(δ)/wheelbase_m`, positivo à esquerda (REP-103, `kinematics.py`). É o que o plugin `AckermannSteering` converte em esterço;
-  - com `v = 0`, `angular = 0`.
-- **`stop()`:** `publish_cmd(0.0, 0.0)`.
-- **`read_status()`:**
-  1. `js = transport.latest_joints()`. Com `None`, ou com `real_clock() - joints_received_real_s() > gazebo.link_timeout_real_s`, levanta `LinkLostError`. É a guarda contra Gazebo parado (D24).
-  2. Com `transport.now_s() - js.stamp_s > bridge.link_timeout_s`, levanta `LinkLostError`.
-  3. Juntas ausentes no `js` levantam `LinkLostError` com o nome da junta.
-  4. `ticks = wrap_int32(round(pos / (2π) · vehicle.encoder_ticks_per_rev))`, para a esquerda e a direita (nomes em `gazebo.json`). O sinal positivo é para frente, e o S1 confirma.
-  5. `seq` incrementa (mod 256) a cada `js.stamp_s` novo.
-  6. `flags = MOTOR_ENABLED` se o último comando enviado tem `v ≠ 0`, e 0 caso contrário.
-  7. Devolve `RobotStatus(seq, flags, left, right, transport.now_s())`.
-- **`close()`:** `publish_cmd(0, 0)` e depois `transport.close()`.
-
-**`RosGazeboTransport(gazebo: GazeboConfig)`:**
-
-- **Inicialização:**
-  - `import rclpy` e as mensagens **dentro** do `__init__`;
-  - `rclpy.init(signal_handler_options=SignalHandlerOptions.NO)`, para não roubar o SIGINT/SIGTERM da CLI;
-  - nó `robocar_mission` com `use_sim_time=True`;
-  - publisher `Twist` em `cmd_vel_topic`;
-  - assinaturas de `JointState`, `Clock` e das duas `Image`, com QoS de sensor (`qos_profile_sensor_data`) nas imagens.
-- **Callbacks:** gravam a última amostra sob `threading.Condition` e notificam. O `/clock` atualiza `now_s`, e o `JointState` atualiza também `joints_received_real_s` (`time.monotonic`).
-- **Execução:** `SingleThreadedExecutor` girando numa thread daemon.
-- **`wait_until`:** espera na `Condition` até `now_s >= deadline_s`, com limite `real_timeout_s`.
-- **`close()`:** publica `Twist` zero, espera `gazebo.flush_real_s` (0,2 s reais, com `time.sleep`; o arquivo fica fora de `mission/`), para o executor, faz `join` da thread, destrói o nó e chama `rclpy.shutdown()`. É idempotente.
-- **Partida:** `wait_ready(timeout_real_s)` espera o primeiro `/clock`, o primeiro `JointState` e a primeira imagem de cor. Estourar o prazo levanta `LinkLostError("Gazebo não respondeu em …")`.
-
-### 5.4 `GazeboCamera` (`camera/gazebo.py`)
-
-```python
-class GazeboCamera:   # implementa CameraSource
-    def __init__(self, transport: GazeboTransport, camera: CameraConfig): ...
-```
-
-- **`read()`:**
-  1. Fechada, levanta `CameraUnavailableError`.
-  2. `wait_for_images(after_stamp_s=último, real_timeout_s=camera.frame_timeout_s)`. Com `False`, levanta `CameraTimeoutError`.
-  3. Pega `(cor, prof)`. Com `camera.enable_depth`, exige `prof.stamp_s == cor.stamp_s`; caso contrário, devolve só se o par chegar dentro do prazo, ou levanta `CameraTimeoutError`.
-  4. **Conversões (numpy, sem `cv_bridge`):**
-     - `rgb8` → `frombuffer` → reshape respeitando `step` → `[..., ::-1]` → BGR contíguo `uint8`;
-     - `bgr8` passa direto;
-     - `32FC1` → `float32` em metros;
-     - `16UC1` → × 0,001;
-     - outro encoding levanta `ValueError`.
-  5. `Frame(bgr, depth_m, cor.stamp_s)`.
-- **`close()`:** marca a câmera como fechada. O transporte é fechado pelo backend.
-
-### 5.5 Configuração, app e CLI
-
-**`config/gazebo.json`** (`GazeboConfig`, `load_gazebo` em `settings.py`):
-
-```json
-{
-  "cmd_vel_topic": "/cmd_vel",
-  "joint_states_topic": "/joint_states",
-  "clock_topic": "/clock",
-  "color_topic": "/camera/color/image_raw",
-  "depth_topic": "/camera/depth/image_raw",
-  "left_rear_joint": "junta_roda_traseira_esquerda",
-  "right_rear_joint": "junta_roda_traseira_direita",
-  "world_name": "trekking_mission",
-  "startup_timeout_real_s": 60.0,
-  "link_timeout_real_s": 2.0,
-  "flush_real_s": 0.2
-}
-```
-
-**`build_gazebo_app(config_dir, project_dir, scenario_path, stop_event, max_duration_s=None)`:**
-
-1. Carrega os configs com `vehicle_sim.json` (raio 0,0325, igual ao URDF depois do `L-006`), `gazebo.json` e o roteiro.
-2. `transport = RosGazeboTransport(gazebo)` e `transport.wait_ready(startup_timeout_real_s)`.
-3. Monta o backend (`GazeboBackend(transport, gazebo, bridge, vehicle, time.monotonic)`) e a câmera (`GazeboCamera(transport, camera)`).
-4. O processador depende de `sign_source`:
-   - `"detector"`: `DetectorProcessor(TrafficLightDetector, build_sign_detector(vision), camera)`;
-   - `"scripted"`: `DetectorProcessor(TrafficLightDetector, ScriptedSignDetector(roteiro, navigator.target, odometry.pose), camera)`.
-5. `clock = transport.now_s` e `sleep = lambda dt: transport.wait_until(clock() + dt, real_timeout_s=dt + link_timeout_real_s)`. O `stop_event` é checado pelo `should_stop`, e a espera dura no máximo um período mais a guarda.
-6. Mesmo `MissionManager`, `CircuitNavigator`, `WheelOdometry`, `ThreadedPerception(camera, processor, clock, mission.perception_join_timeout_s)` e `MissionRunner(period = 1/bridge.command_rate_hz)`.
-7. `MissionApp` ganha o campo opcional `on_start: Callable[[float], None] | None`. No gazebo, ele é `TrafficLightSequencer.start(now_s)`, chamado por `run_app` logo depois de `perception.start()`. O sequenciador roda numa thread daemon que espera os instantes simulados pelo `transport.wait_until` e chama `gz service` via `subprocess.run` (o executável `gz` vem do `PATH` do ROS). O `run_app` encerra o sequenciador na limpeza, antes do `backend.stop()`, e mantém o resto da ordem.
-8. Uma falha no meio da montagem fecha o transporte antes de propagar.
-
-**`check_config("gazebo", …)`:**
-
-- carrega e valida todos os configs e o roteiro gazebo;
-- tenta `import rclpy` dentro de `try`. Com `ImportError`, levanta `ConfigError("rclpy indisponível: rode source /opt/ros/jazzy/setup.bash e instale requirements-gazebo.txt")`, que vira código 2;
-- devolve linhas com as versões e os caminhos de `numpy`, `torch` e `rclpy`;
-- levanta `ConfigError` se `numpy.__file__` não estiver dentro de `sys.prefix` (o venv), para detectar sombra do ROS;
-- não abre o nó.
-
-**CLI:**
-
-- `MODES = ("mock", "esp32", "gazebo")`;
-- `--time` só vale com `mock`;
-- `--scenario` vale para `mock` e `gazebo`, com padrão por modo (`scenarios/gazebo_default.json`);
-- `--yes` é ignorado no gazebo, que não move nada real;
-- o `RESULT` é igual, com `esp32_mode` ausente no gazebo.
-
-### 5.6 Harness (`gazebo_harness.py`)
-
-**`config/scenarios/gazebo_default.json`:**
-
-```json
-{
-  "traffic_light": {"red_at_s": 2.0, "yellow_at_s": 7.0, "green_at_s": 8.0},
-  "sign_source": "scripted",
-  "max_duration_s": 240.0,
-  "sign_setback_m": 0.30,
-  "sign_lateral_m": 0.40,
-  "signs": [
-    {"x_m": -1.0, "y_m": 4.0, "approach": "west",  "route": "left"},
-    {"x_m": -1.0, "y_m": 1.1, "approach": "south", "route": "left"},
-    {"x_m": 1.0,  "y_m": 1.1, "approach": "east",  "route": "left"},
-    {"x_m": 1.0,  "y_m": 4.0, "approach": "north", "route": "right"}
-  ]
-}
-```
-
-`approach` é o rumo do carro ao chegar à esquina.
-
-**Validação:**
-
-- `red_at_s < yellow_at_s < green_at_s`, todos `>= 0`;
-- `sign_source` é `scripted` ou `detector`;
-- `route` é uma `Route`;
-- `approach` é `north`, `south`, `east` ou `west`;
-- distâncias `> 0`;
-- não há placa repetida para o mesmo par (esquina, `approach`).
-
-**Funções:**
-
-- **`sign_pose(sign, setback_m, lateral_m) -> (x, y, yaw)`:** posição = esquina − `approach`·`setback_m` + direita(`approach`)·`lateral_m`, com a face virada para o carro (yaw = rumo de `approach` + π).
-- **`project_to_image(camera_xyz_yaw, point_xyz, hfov_rad, width_px, height_px) -> (u, v) | None`:** modelo pinhole com `fx = (w/2)/tan(hfov/2)` e câmera a 0,16 m do chão. Devolve `None` quando o ponto fica atrás da câmera.
-- **`ScriptedSignDetector(scenario, target, pose)`:** `detect(bgr) -> SignObservation`. Devolve a placa do roteiro para o par (`target()`, rumo de chegada derivado da pose) com score 0,9 e caixa centrada `(w*0.75−20, h*0.3−20, w*0.75+20, h*0.3+20)` só quando a distância à esquina estiver em `[0.8, 2.5]` m. Caso contrário, `SignObservation(None, 0.0, "no_detection")`. A profundidade sai da câmera real do Gazebo no miolo dessa caixa, ou dá `None`.
-- **`TrafficLightSequencer(scenario, gazebo, wait_until, run_command)`:**
-  - nos instantes `start + red_at_s`, `yellow_at_s` e `green_at_s`, move a lâmpada acesa da cor para a posição dela e enterra a anterior, com `gz service -s /world/<world>/set_pose --reqtype gz.msgs.Pose --reptype gz.msgs.Boolean --timeout 2000 --req '<pose>'`;
-  - `run_command` é injetado (`subprocess.run` em produção);
-  - uma falha do comando loga `ERROR` e não derruba a missão, que fica esperando o verde até o `max_duration`;
-  - `stop()` encerra a thread.
-- **`make_sign_textures(out_dir)`:** gera os 6 PNG de 256×256 com OpenCV, de forma determinística, sem aleatoriedade, no estilo de D21.
-- **`generate_world(base_sdf, scenario, out_path)`:** lê `trekking.sdf` como texto, insere os plugins e os `<include>` antes de `</world>`, e troca o nome do mundo para `trekking_mission`. A saída é determinística (ordem e 4 casas decimais).
-- **CLI:** `python -m robocar.gazebo_harness {generate-world,make-textures}` grava em `sim/trekking_gazebo/…`.
-
-### 5.7 Barreira das texturas (`tests/test_sign_textures.py`, D21)
-
-- Para cada uma das 6 texturas, cole a textura num fundo cinza 640×480, com perspectiva leve, em 3 tamanhos: 40, 70 e 110 px de lado, que equivalem a cerca de 2,5, 1,4 e 0,8 m. Use posições dentro de `sign_roi`.
-- Rode `SignDetector(TrainedSignRuntime(manifest), confidence do vision.json, roi)` e exija `route` igual à classe.
-- O teste é marcado `slow` e roda na suíte padrão; conta no limite de 75 s.
-- Se alguma textura falhar:
-  - registre quais e com que score;
-  - ajuste o desenho (cor, espessura, margens) até 2 tentativas;
-  - persistindo, **não** bloqueie o ciclo: marque esse teste `xfail(strict=False)` com o motivo, registre em 9.6 e siga com o `scripted` (D22).
-
-### 5.8 Roteiro reproduzível (`tools/run_gazebo_mission.sh`)
-
-`bash` com `set -euo pipefail`. Opções: `--signs {scripted,detector}`, `--gui`, `--sigint-after S` e `--max-duration-s S`. A sequência:
-
-1. `source /opt/ros/jazzy/setup.bash` e `cd robocar`.
-2. `colcon --log-base .colcon/log build --base-paths sim --build-base .colcon/build --install-base .colcon/install` e `source .colcon/install/setup.bash`.
-3. `gz sdf -k` no mundo e no URDF expandido (`xacro … > $TMP/robot.urdf && gz sdf -k $TMP/robot.urdf`).
-4. Cria um roteiro temporário com `sign_source` trocado conforme `--signs`.
-5. `ros2 launch trekking_gazebo spawn_robot.launch.py headless:=<!gui> world:=<share>/worlds/trekking_mission.sdf &` com log em `.colcon/log/gazebo_<data>.log`. Um `trap` mata o grupo de processos em `EXIT`.
-6. `.venv/bin/python -m robocar --mode gazebo --scenario $TMP/... [--max-duration-s]`. Com `--sigint-after`, um `kill -INT` é agendado.
-7. **Diagnósticos:**
-   - `gz topic -e -t /stats -n 1` (fator de tempo real);
-   - pose do modelo pelo Gazebo (`gz model -m Margarete -p` ou o tópico de pose equivalente);
-   - `ros2 topic echo --once /odom` para a velocidade final.
-
-   Tudo vai para o stdout com prefixo `DIAG`.
-8. Sai com o código da CLI.
-
-### 5.9 Testes
-
-- **`test_gazebo_backend.py`** (`FakeTransport` em memória, sem ROS): A3 inteiro, mais:
-  - a conversão `angular` para `δ = ±max_steer` e o sinal (esquerda positiva);
-  - wrap `int32` com posição grande;
-  - `seq` não avança com o mesmo `stamp`;
-  - a guarda real com `real_clock` falso.
-- **`test_gazebo_camera.py`:** A4, com `ImageSample` montados em numpy, incluindo `step` com preenchimento por linha.
-- **`test_gazebo_harness.py`:**
-  - roteiro, com um `ConfigError` por regra;
-  - `sign_pose` nas 4 direções;
-  - `project_to_image` dentro de `sign_roi` para todas as placas do roteiro a 2,5, 1,6 e 0,8 m (A5);
-  - `ScriptedSignDetector`: janela, par (esquina, chegada), sem placa;
-  - sequenciador com `wait_until` e `run_command` falsos: ordem, instantes, texto do `--req`, falha que não propaga, `stop`;
-  - `generate_world` igual ao arquivo versionado;
-  - texturas com hash estável e iguais às versionadas;
-  - `MissionApp.on_start` chamado uma vez e sequenciador parado na limpeza (via `run_app` com um app mock).
-- **`test_sign_textures.py`:** 5.7.
-- **`test_gazebo_integration.py`** (opcional): `pytest.mark.skipif` sem `ROBOCAR_GAZEBO=1` ou sem `rclpy` importável. Roda `tools/run_gazebo_mission.sh --signs scripted` com timeout de 600 s e exige `RESULT state=FINISHED`.
-- **`test_cli.py`:** `--mode gazebo --check-config` sem ROS sai com código 2 e a mensagem. Subprocesso dos modos `mock` e `esp32 --check-config` sem `rclpy` em `sys.modules`.
-
-### 5.10 Ajustes em testes existentes (só estes)
-
-- `tests/test_layout.py`:
-  - `rclpy` só em `bridge/gazebo.py`, por import tardio;
-  - `config/gazebo.json`, `scenarios/gazebo_default.json`, `requirements-gazebo.txt`, `tools/run_gazebo_mission.sh`, `sim/trekking_gazebo/worlds/trekking_mission.sdf` e `sim/trekking_gazebo/models/` no layout.
-- `tests/test_cli.py`: só acréscimos de 5.9.
-- Se algum teste afirma o raio 0,033 do URDF, ajuste-o para 0,0325 (`L-006`).
+- `gazebo_default.json` `signs`: as 10 linhas da tabela (`approach` = "chega indo para"). `sign_ahead_m` e `sign_lateral_m` não mudam. Confira no mundo gerado que nenhuma placa fica sobre a pista de outra rua nem dentro de um bloco (registre as poses).
+- `mock_default.json` `signs`: as mesmas 10 esquinas e rotas.
 
 ## 6. Steps
 
-- [x] **S1. Sondagem do ambiente**
-  - Files: nenhum de produção. Notas no Report.
-  - Do:
-    1. `.venv/bin/pip install -r requirements-gazebo.txt` (crie o arquivo).
-    2. Reproduza a sondagem do `rclpy` de 1.
-    3. Compile e suba `trekking.sdf` atual com `headless:=true`. Se o argumento ainda não existir, use `gz sim -s -r --headless-rendering`. Meça o fator de tempo real com `gz topic -e -t /stats -n 1`.
-    4. Publique `Twist(0.2, 0)` por 2 s em `/cmd_vel` e confira em `/Margarete/joint_states` que as posições das rodas traseiras crescem (sinal para frente de D23).
-    5. A14: leia a implementação do `AckermannSteering` instalada (headers e biblioteca em `/opt/ros/jazzy/opt/gz_sim_vendor/`, ou o fonte do `gz-sim` 8 se necessário) e registre como `angular.z` vira esterço.
-    6. Encerre todos os processos.
-  - Test: notas no Report.
-  - Done when: as sondagens estão registradas. Se a renderização sem interface falhar, tente `--render-engine ogre` e registre. Se as duas falharem, aplique a regra de 8.
-
-- [x] **S2. URDF, launch e CMake**
-  - Files: `sim/robot_description/urdf/robot.urdf.xacro`, `sim/trekking_gazebo/launch/spawn_robot.launch.py`, `sim/trekking_gazebo/CMakeLists.txt`
-  - Do: 5.2 (sem o mundo).
-  - Test: `colcon build`; `xacro` → `gz sdf -k` sem avisos; sobe sem interface e confere com `ros2 topic hz` os tópicos `/camera/color/image_raw`, `/camera/depth/image_raw` e `/joint_states`. Faça também a medição de raio de A14 e a imagem de A15.
-  - Done when: confere.
-
-- [x] **S3. Harness, texturas, modelos e mundo**
-  - Files: `src/robocar/gazebo_harness.py`, `config/scenarios/gazebo_default.json`, `sim/trekking_gazebo/models/**`, `sim/trekking_gazebo/worlds/trekking_mission.sdf`, `tests/test_gazebo_harness.py`, `tests/test_sign_textures.py`
-  - Do: 5.6 e 5.7. Gere as texturas e o mundo pela CLI do harness.
-  - Test: os dois arquivos de teste; `gz sdf -k worlds/trekking_mission.sdf` sem avisos.
-  - Done when: verde (ou `xfail` documentado em 5.7).
-
-- [x] **S4. Config e backend Gazebo**
-  - Files: `config/gazebo.json`, `src/robocar/settings.py`, `src/robocar/bridge/gazebo.py`, `tests/test_gazebo_backend.py`, `tests/test_settings.py`
-  - Do: 5.3 e 5.5 (`GazeboConfig`).
-  - Test: os arquivos de teste.
-  - Done when: verde.
-
-- [x] **S5. Câmera Gazebo**
-  - Files: `src/robocar/camera/gazebo.py`, `tests/test_gazebo_camera.py`
-  - Do: 5.4.
-  - Test: o arquivo.
-  - Done when: verde.
-
-- [x] **S6. App e CLI**
-  - Files: `src/robocar/app.py`, `src/robocar/__main__.py`, `tests/test_cli.py`, `tests/test_layout.py`
-  - Do: 5.5 e 5.10.
-  - Test: a suíte offline inteira **sem** `source` do ROS.
-  - Done when: verde, em menos de 75 s.
-
-- [x] **S7. Missão no Gazebo**
-  - Files: `tools/run_gazebo_mission.sh`, `tests/test_gazebo_integration.py`
-  - Do: 5.8 e 5.9. Rode, nesta ordem:
-    1. `--signs scripted` (A9);
-    2. `--signs scripted --sigint-after 20` (A11);
-    3. `--signs detector` (A10);
-    4. `ROBOCAR_GAZEBO=1 pytest tests/test_gazebo_integration.py`.
-
-    Depois de cada execução, confira que nenhum processo `gz`, `ros2` ou `parameter_bridge` ficou vivo (`pgrep -a`).
-  - Test: os critérios A9 a A11.
-  - Done when: A9 e A11 conferem e A10 está registrado.
-
-- [x] **S8. Docs e verificação**
-  - Files: `README.md` (de `robocar/`)
-  - Do: seção "Gazebo", seguindo `skills/writing.md`. Depois, a seção 7 inteira.
-  - Done when: tudo confere.
-
-**Revisão 2:**
-
-- [x] **R1. Diagnóstico**
-  - Files: nenhum de produção.
-  - Do:
-    1. Meça o raio real (A17) com os parâmetros atuais, às duas velocidades.
-    2. Confira a geometria do plugin contra as juntas (A16).
-    3. Leia o atrito e o contato do piso no mundo (`trekking.sdf` e `trekking_mission.sdf`; o asfalto, a ground plane e os meio-fios).
-    4. Confira se os colisores das rodas são cilindros com o raio certo e se o chassi encosta no chão.
-  - Done when: as causas estão listadas em 9.4, com os números.
-- [x] **R2. Física**
-  - Files: `sim/robot_description/urdf/robot.urdf.xacro`; o gerador do mundo em `src/robocar/gazebo_harness.py` (o atrito do piso entra no mundo derivado; `trekking.sdf` continua intocado) e o `trekking_mission.sdf` regerado; `tests/test_gazebo_harness.py` ou um novo `tests/test_urdf_geometry.py`.
-  - Do: ajuste `mu`/`mu2` (e, se preciso, `kp`/`kd`, `min_depth`, `fdir1` e `slip`) dos pneus e do piso, e a geometria do plugin (A16), até A17.
-  - Regra para a velocidade: a mudança de velocidade só entra se a física sozinha não chegar a 3% nas duas velocidades. Nesse caso, ela vem de uma sobreposição só do Gazebo (`navigation_overrides` no roteiro `gazebo_default.json`, aplicada em `build_gazebo_app`); `navigation.json` não muda. Registre a escolha em 9.3.
-  - Test: A16 e A17.
-  - Done when: confere.
-- [x] **R3. Verdade de campo**
-  - Files: `tools/run_gazebo_mission.sh`, `tools/gz_pose_trace.py`, a lógica geométrica em `src/robocar/gazebo_harness.py`, `tests/test_gazebo_harness.py`.
-  - Do: A18 (folga e erro por esquina, com o código de saída).
-  - Test: unitários da geometria (trajetória que encosta e que não encosta, erro por esquina); depois A18 e A19 no Gazebo, e A11 uma vez.
-  - Done when: A18, A19 e A11 conferem, e não sobra nenhum processo `gz` ou ROS.
-- [x] **R4. Docs e verificação**
-  - Files: `README.md` (só a seção "Gazebo": critério de verdade de campo e parâmetros físicos).
-  - Do: a seção 7 inteira, mais A16 a A20.
-  - Done when: tudo confere.
+- [x] **S1. Navegação por objetivo** — Files: `src/robocar/navigation.py`, `config/navigation.json`, `tests/test_navigation.py`. Do: 5.1. Test: B1 e a suíte. Done when: verde.
+- [x] **S2. Cenário do `mock`** — Files: `config/scenarios/mock_default.json`, `tests/test_offline.py`, `tests/test_app.py`, `tests/test_cli.py`. Do: 5.3. Test: B2. Done when: verde.
+- [x] **S3. Placas da prova** — Files: `assets/signs/**`, `src/robocar/gazebo_harness.py`, `tests/test_sign_textures.py`, `tests/test_gazebo_harness.py`, `tests/test_layout.py`, modelos regerados. Do: 5.2. Test: B3. Done when: verde, sem `xfail`.
+- [x] **S4. Cenário do Gazebo** — Files: `config/scenarios/gazebo_default.json`, `sim/trekking_gazebo/worlds/trekking_mission.sdf` (regerado), `tests/test_gazebo_integration.py`. Do: 5.3. Test: `gz sdf -k`, a suíte.
+- [x] **S4b. Roteiro do Gazebo** — Files: `tools/run_gazebo_mission.sh`, `tools/gz_pose_trace.py`, `src/robocar/app.py` (só o docstring de `build_gazebo_app`, que ainda diz `/odom` do simulador: passa a `/wheel_odom` do nó de encoders). Do: o `trap` encerra o gravador; os 2 avisos do `ruff`. Test: depois de uma execução, `pgrep -a "gz|ros2|parameter_bridge|encoder_odom"` vazio sem matar nada à mão.
+- [ ] **S5. Gazebo** — `ros2 daemon stop`; B4 (3×), depois B5. Depois de cada execução, `pgrep -a "gz|ros2|parameter_bridge|encoder_odom"`.
+- [x] **S6. Documentação e verificação** — `README.md`, `docs/checklist-pista.md`; seção 7.
 
 ## 7. Verification
 
 ```bash
-cd robocar && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider    # SEM source do ROS; verde, < 75 s
-cd robocar && .venv/bin/python -m ruff check src tests --no-cache                             # 0 problemas
-cd robocar && PYTHONPATH=src .venv/bin/python -m robocar --mode mock --time sim               # RESULT state=FINISHED ... exit=0
-cd robocar && PYTHONPATH=src .venv/bin/python -m robocar --mode gazebo --check-config         # SEM ROS: código 2
-bash -c 'source /opt/ros/jazzy/setup.bash && cd robocar && PYTHONPATH=src .venv/bin/python -m robocar --mode gazebo --check-config'   # código 0, numpy do .venv
-bash robocar/tools/run_gazebo_mission.sh --signs scripted                                     # RESULT state=FINISHED ... corners=4 exit=0
-cd robocar && sha256sum models/signs/*.pt                                                     # = manifest.json
-git -C robocar/firmware/trekking-firmware-ESP32 status --short                                # vazio
-git -C robocar/firmware/trekking-firmware-ESP32 rev-parse --short HEAD                        # 4d5b183
-git diff --quiet -- robocar/config/vehicle.json && echo intacto                               # intacto
-cd robocar && grep -rn "time.sleep\|import time" src/robocar/mission                          # vazio
-pgrep -a "gz|ros2|parameter_bridge" || echo "nenhum processo"                                 # nenhum processo
-git status --short                                                                            # só arquivos da seção 4
+cd robocar && PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider     # SEM ROS; verde, < 75 s, 0 xfail em test_sign_textures
+cd robocar && .venv/bin/python -m ruff check src tests tools --no-cache                        # 0 problemas (agora com tools/ inteiro)
+cd robocar && PYTHONPATH=src .venv/bin/python -m robocar --mode mock --time sim                # FINISHED corners=10 exit=0
+for m in mock esp32 gazebo ros2; do bash -c "source /opt/ros/jazzy/setup.bash && cd robocar && PYTHONPATH=src:\$PYTHONPATH .venv/bin/python -m robocar --mode $m --check-config"; done   # CONFIG OK x4
+bash robocar/tools/run_gazebo_mission.sh --signs scripted                                       # FINISHED corners=10; ground_truth OK (x3)
+bash robocar/tools/run_gazebo_mission.sh --signs detector                                       # registrado (B5)
+cd robocar && sha256sum models/signs/*.pt                                                       # = manifest.json
+git -C robocar/firmware/trekking-firmware-ESP32 status --short                                  # vazio
+git diff --quiet -- robocar/sim/robot_description robocar/sim/trekking_gazebo/launch robocar/sim/trekking_gazebo/worlds/trekking.sdf robocar/config/mission.json robocar/config/vision.json robocar/config/bridge.json robocar/config/vehicle.json robocar/config/vehicle_sim.json robocar/config/gazebo.json robocar/src/robocar/signs && echo intactos
+pgrep -a "gz|ros2|parameter_bridge|encoder_odom" || echo "nenhum processo"
 ```
 
 ## 8. Stop conditions
 
-- Qualquer acesso a `/dev/i2c*`, `/dev/tty*` ou câmera real, ou `--mode esp32` sem `--check-config`.
-- Necessidade de editar o firmware, os pesos, `vehicle.json`, `trekking.sdf`, `POLARIS.md`, `AGENT.md` ou `PROJECT.md`.
-- A suíte offline passa a exigir ROS 2 ou Gazebo para passar.
-- A renderização sem interface falha com `ogre2` e com `ogre`. Nesse caso, registre os erros, rode S7 com `--gui` (há `DISPLAY` local) e marque BLOCKED só se nem com GUI a câmera publicar.
-- A missão `scripted` no Gazebo não termina por um problema de física ou de controle que exija mudar ganhos de `navigation.json` ou de `mission.json`. Registre a pose, os eventos e o fator de tempo real e pare.
-- Um processo do Gazebo ou do ROS fica vivo depois do roteiro e não morre com o `trap`.
-- Apagar qualquer arquivo existente.
-
-- **Revisão 2:**
-  - Mudar o núcleo da missão, `navigation.json`, `vehicle*.json` ou o firmware.
-  - A17 não chega a 3% depois de ajustes razoáveis de atrito e contato (por exemplo, `mu` até 3 e `kp`/`kd` dentro do usual). Registre o melhor resultado, os parâmetros e os gráficos ou números, e pare.
-  - Redesenhar as texturas das placas.
-
----
+- **Hardware real:** qualquer acesso a `/dev/i2c*`, `/dev/tty*` ou câmera real; `--mode esp32`/`ros2` sem `--check-config`.
+- **Arquivos protegidos:** precisar editar algo de "Excluded" em 4, ou editar à mão um arquivo gerado em `sim/`.
+- **Verdade de campo (B4).** Uma execução falha um limite (0,30 m por esquina, 0,40 m na chegada, folga 0,02 m) ou a ordem das esquinas difere da tabela: registre pose, eventos e números e pare. Não ajuste ganhos, tolerâncias, velocidades, `mission.json` nem a física.
+- **Detector (B5):** falha de leitura é registrada e não para o ciclo; retreino ou mudança de `vision.json`/`mission.json` volta ao planejador.
+- **Semântica.** Qualquer caso em que a regra de 5.1 pareça exigir retorno, esquina sem placa ou mudar o `mission/manager.py`: pare e pergunte ao planejador.
+- **Processos.** Um processo `gz`, ROS ou `encoder_odom` sobra depois do roteiro.
+- Não execute `git commit`, `git push`, `git add` nem `git stash`; não apague arquivos fora do que 5.2 manda (constantes mortas).
 
 ## 9. Report
 
@@ -650,167 +264,403 @@ git status --short                                                              
 
 ### 9.1 Implemented
 
-- **S1:** `requirements-gazebo.txt` (`PyYAML==6.0.4`) instalado no `.venv`. `rclpy` importa com numpy 2.5.5 e torch 2.7.1+cpu do `.venv`. Renderização sem interface funciona com `ogre2` e `--headless-rendering`. A14: o fonte do `gz-sim` 8 (`AckermannSteering.cc`, ramo `gz-sim8` no GitHub; o fonte não vem instalado em `/opt/ros/jazzy`, só as bibliotecas) calcula `turningRadius = linVel / angVel`, ou seja, `angular.z` é taxa de guinada.
-- **S2:** URDF com raio 0,0325 m, `gz_frame_id` removido do IMU (o `/camera/imu/data` passa a publicar `frame_id` `Margarete/dummy_link/realsense_imu`), sensor `rgbd_camera` (69 graus, 640x480, 30 Hz). Launch com `headless`, `GZ_SIM_RESOURCE_PATH` dos modelos e pontes de cor, profundidade e `joint_states`. `CMakeLists.txt` instala `models`.
-- **S3:** `gazebo_harness.py` (roteiro, `sign_pose`, `project_to_image`, `ScriptedSignDetector`, `TrafficLightSequencer`, texturas, modelos, mundo e CLI `generate-world` / `generate-models`). `config/scenarios/gazebo_default.json`, 10 modelos em `sim/trekking_gazebo/models/` (6 placas, semáforo, 3 lâmpadas acesas) e `worlds/trekking_mission.sdf` gerado.
-- **S4:** `GazeboConfig` e `load_gazebo` em `settings.py`, `config/gazebo.json`, `bridge/gazebo.py` (`GazeboBackend`, `RosGazeboTransport`, `JointSample`, `ImageSample`).
-- **S5:** `camera/gazebo.py` (`GazeboCamera`).
-- **S6:** `build_gazebo_app`, `check_config("gazebo")`, `MissionApp.on_start` e `on_stop`, `--mode gazebo` na CLI.
-- **S7:** `tools/run_gazebo_mission.sh` e `tools/gz_pose_trace.py` (grava a pose real do modelo para os diagnósticos), `tests/test_gazebo_integration.py`.
-- **S8:** seção "Gazebo" no `README.md`.
-- **A14 (medição):** com `Twist(v=0.2, omega=0.4173)` a pose do `/odom` dá raio 0,472 m (esperado `L/tan(0,3)` = 0,479 m, erro de 1,5%) no sentido anti-horário (yaw crescente). Pela pose real do Gazebo (ajuste de círculo sobre o arco estável, no `base_link`), o raio é 0,520 m (erro de 8,5% sobre 0,479 m; 0,485 m no `base_link`).
-- **A15:** imagem em `robocar/.colcon/log/camera_check.png`, com o carro parado na largada. Nenhum pixel do carro na imagem: as linhas de baixo são só asfalto, e a profundidade mínima é 0,306 m na última linha (chão), sem nada mais perto. Faixa ocupada pelo carro: 0% (limite 10%). Aprovado.
-- **Revisão 2:**
-  - **R1 (diagnóstico):** causas em 9.4.
-  - **R2 (física):** em `sim/robot_description/urdf/robot.urdf.xacro`, a colisão das 4 rodas passou de cilindro para esfera de raio `wheel_radius` (0,0325 m). `mu1 = mu2 = 1,5`, as massas e `trekking.sdf` ficam como estavam; `trekking_mission.sdf` não precisou ser regerado. Nenhuma sobreposição de velocidade: `navigation.json` e o roteiro não ganharam `navigation_overrides`.
-  - **R3 (verdade de campo):**
-    - `src/robocar/gazebo_truth.py`: pose real do eixo traseiro, interpolação no tempo dos eventos da missão, retângulo do chassi e das rodas, folga até as caixas e a rotatória do mundo e até a borda da arena, e a CLI `python -m robocar.gazebo_truth` (linhas `DIAG ground_truth ...`, código 5 se algum limite falhar).
-    - `config/scenarios/gazebo_default.json` ganhou a seção `ground_truth` (0,40 m, 0,30 m, 0,02 m), lida por `load_gazebo_scenario` em `GroundTruthLimits`.
-    - `tools/run_gazebo_mission.sh` chama a CLI quando a missão sai com 0 e propaga o código 5. Os gravadores `ros2 topic echo` de fundo passaram a ser encerrados com `SIGKILL`: um deles sobreviveu ao `SIGTERM` numa execução.
-  - **R4:** seção "Gazebo" do `README.md`, com os limites de verdade de campo e a física do carro.
-  - **Testes novos:** `tests/test_urdf_geometry.py` (A16, 9 testes), `tests/test_gazebo_truth.py` (20 testes), 2 casos em `tests/test_gazebo_harness.py` para `ground_truth`, e `robocar.gazebo_truth` em `tests/test_layout.py`.
+- `src/robocar/navigation.py` (D33): grafo de cruzamentos com Dijkstra sobre `(nó, rumo)` sem retorno; `set_sign` escolhe a saída de menor custo até o ponto de passagem (empate < 1e-6 m: `prohibition_priority`); o último ponto, no meio da rua, vira alvo final com `goal_tolerance_m` quando a aresta escolhida o contém; `start` mira o cruzamento à frente do yaw da largada; log INFO com placa, custos e saída. O construtor rejeita `loop=true`, ponto de passagem fora das ruas e ponto no meio da rua que não seja o último. `set_sign` na chegada levanta `RuntimeError`.
+- `config/navigation.json`: `waypoints` = `passagem_leste_sul` (6,0; −1,1) e `largada_chegada` (3,5; 4,0).
+- `config/scenarios/mock_default.json` (10 placas da tabela D35, `max_duration_s` 240) e `config/scenarios/gazebo_default.json` (10 placas com `approach`).
+- `assets/signs/` com `placas_prova.png`, 6 recortes `<route>.png` e `README.md` (método dos recortes). `make_sign_texture` carrega o recorte e redimensiona (`INTER_CUBIC`); constantes e funções do desenho azul removidas. Modelos e mundo regerados por `generate-models` e `generate-world`; `gz sdf -k` dá `Valid.`.
+- `tools/run_gazebo_mission.sh`: o gravador de pose roda em grupo de processos próprio (`setsid bash -c`), morto no `cleanup`. `tools/gz_pose_trace.py`: EXE002 (bit de execução removido) e F541. `src/robocar/app.py`: docstring de `build_gazebo_app` cita o `/wheel_odom`.
+- `README.md` (seção Rota, exemplo `corners=10`, limites) e `docs/checklist-pista.md` (placas da rota).
+- Testes: `test_navigation.py` reescrito (B1.a a B1.g); `test_sign_textures.py` sem `xfail`; ajustes numéricos em `test_offline.py`, `test_app.py`, `test_cli.py`, `test_gazebo_harness.py`, `test_gazebo_integration.py` (`corners=10`), `test_layout.py`.
+
+Poses das 10 placas no mundo gerado (x; y; yaw em rad): placa_1 (0,75; 4,30; 0), placa_2 (0,70; 0,85; 1,5708), placa_3 (−1,25; 1,40; 0), placa_4 (−6,25; 1,40; 0), placa_5 (−6,30; −1,35; 1,5708), placa_6 (−0,75; −1,40; 3,1416), placa_7 (1,25; −1,40; 3,1416), placa_8 (6,25; −1,40; 3,1416), placa_9 (6,30; 1,35; −1,5708), placa_10 (6,30; 4,25; −1,5708). Nenhuma cai dentro de um bloco (conferido contra os 8 blocos de `trekking.sdf`) nem dentro da arena. A menor distância de uma placa à rota D35 é 0,25 m (placa_2 até a perna oeste da rua y = 1,1); as demais ficam a 0,30 m ou mais.
 
 ### 9.2 Verification results
 
-| Check | Command | Result |
-|---|---|---|
-| A1 suíte offline, sem ROS | `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python -m pytest -q -p no:cacheprovider` | 505 passed, 1 skipped (integração), 3 xfailed (texturas azuis), 35,9 s |
-| A2 lint | `.venv/bin/python -m ruff check src tests --no-cache` | All checks passed |
-| A7 build e SDF | `colcon build`; `gz sdf -k` no mundo e no URDF expandido | 2 pacotes compilados; os dois `Valid.`, sem avisos (o mundo exige `SDF_PATH` com a pasta `models`) |
-| A8 check-config | com ROS (`PYTHONPATH=src:$PYTHONPATH`) e sem ROS | com ROS: código 0, numpy 2.5.5 e torch 2.7.1+cpu dentro de `.venv`, rclpy em `/opt/ros/jazzy`. Sem ROS: código 2 e a mensagem pedida |
-| A9 missão scripted | `bash tools/run_gazebo_mission.sh --signs scripted` | `RESULT state=FINISHED reason=- elapsed_s=45.07 corners=4 exit=0` |
-| A9 detalhes | idem | fator de tempo real 0,655 (45 s simulados em 68 s reais, com os gravadores de diagnóstico ligados; 1,0 só com o Gazebo); tempo simulado 45,07 s; verde do sequenciador em 8,08 s e `green_confirmed` em 9,082 s; pose final pela odometria (3,156; 4,000), pela pose real do Gazebo (1,544; 3,581); último `cmd_vel` publicado: 0,0,0,0,0,0 |
-| A10 detector | `bash tools/run_gazebo_mission.sh --signs detector` | `RESULT state=FAILSAFE reason=sign_timeout elapsed_s=24.80 corners=0 exit=1`; 0 eventos `SIGN_CONFIRMED` (esquina 1: 0, esquinas 2 a 4 não alcançadas); o detector não confirmou placa, e os votos abaixo do limiar não aparecem no log |
-| A11 SIGINT | `... --signs scripted --sigint-after 20` | `RESULT state=FAILSAFE reason=aborted elapsed_s=12.33 corners=0 exit=3`; `/odom`: 0,45 m/s no instante do abort e 0,000 m/s 1 s simulado depois; pose real do Gazebo: 0,45 m/s caindo a 0 em cerca de 0,1 s, e 0,000 m/s 1 s depois |
-| A12 fronteiras | `tests/test_layout.py`, `tests/test_cli.py` | `rclpy` só em `bridge/gazebo.py`, dentro de `__init__`; `gazebo_harness.py` sem ROS; `mock` e `esp32 --check-config` não carregam `rclpy` (subprocesso) |
-| A13 | `sha256sum models/signs/*.pt`; `git -C firmware/... status --short` e `rev-parse`; `git diff --quiet config/vehicle.json`; `grep` em `mission` | hashes iguais ao manifesto; firmware limpo no HEAD `4d5b183`; `vehicle.json` intacto; `trekking.sdf` intacto; `grep` vazio |
-| Mock | `PYTHONPATH=src .venv/bin/python -m robocar --mode mock --time sim` | `RESULT state=FINISHED ... corners=4 exit=0` |
-| Integração opcional | `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 ROBOCAR_GAZEBO=1 pytest tests/test_gazebo_integration.py` (com ROS) | 1 passed, 82,7 s |
-| Processos | `pgrep -af` depois de cada execução | `DIAG leftover_processes: none` em todas as execuções do roteiro |
-| **Revisão 2:** A16 geometria | `pytest tests/test_urdf_geometry.py` | 9 passed: `wheel_base`, `wheel_separation`, `kingpin_width` e `wheel_radius` do plugin iguais às origens das juntas do `.xacro` e a `vehicle_sim.json` (tolerância 1e-6); a colisão das 4 rodas é esfera com o raio de `vehicle_sim.json` |
-| **Revisão 2:** A17 raio em regime | `Twist(v, v·tan(0,3)/L)` por 12 s, pose real do `base_link` (`/world/trekking_mission/pose/info`), ajuste de círculo no eixo traseiro depois de 3 s, carro teletransportado para (0, -7) | antes (cilindros, `mu` 1,5): 0,4996 m a 0,29 m/s (+4,24%) e 0,4993 m a 0,45 m/s (+4,18%); depois (esferas, `mu` 1,5): 0,4793 m nas duas velocidades (+0,01%), alvo `L/tan(0,3)` = 0,4792 m; resíduo do ajuste de 0,4 a 1,9 mm |
-| **Revisão 2:** A18 e A19 missão, 3 execuções | `bash tools/run_gazebo_mission.sh --signs scripted` (3 vezes seguidas) | as 3: `RESULT state=FINISHED ... corners=4 exit=0` e `DIAG ground_truth OK`; números em 9.6 |
-| **Revisão 2:** A11 SIGINT | `... --signs scripted --sigint-after 20` | `RESULT state=FAILSAFE reason=aborted elapsed_s=12.28 corners=0 exit=3`; `/odom`: 0,4500 m/s no abort (t = 12,157 s simulados) e 0,0000 m/s 1 s depois; pose real do Gazebo: 0,0000 m/s depois de 1 s; a verdade de campo é pulada (a missão não terminou) |
-| **Revisão 2:** A20 | suíte sem ROS; `ruff`; `gz sdf -k` (feito pelo roteiro, com `set -e`); mock; A13 | 537 passed, 1 skipped, 3 xfailed em 36,7 s; `ruff`: All checks passed; `gz sdf -k` no mundo e no URDF expandido passou em todas as execuções do roteiro; `--mode mock --time sim`: `RESULT state=FINISHED reason=- elapsed_s=36.90 corners=4 exit=0`; pesos conferem com o manifesto, firmware limpo no HEAD `4d5b183`, `vehicle*.json`, `navigation.json` e `mission.json` intactos, `grep` de `time` em `mission` vazio |
+- B1: verde (33 testes em `tests/test_navigation.py`), com a ressalva de 9.3 sobre B1.b.
+- B2: `RESULT state=FINISHED reason=- elapsed_s=84.90 corners=10 exit=0 esp32_mode=STOP_ESTOP`.
+- B3: `tests/test_sign_textures.py` passa nas 6 classes nas 3 escalas, sem `xfail`.
+- B4: REPROVADO. Execução 1: `FINISHED corners=10 exit=0`, `final_distance_m=0.489` (limite 0,40: FAIL), erro máximo por esquina 0,290 m em `corner_x3_y3`, folga mínima 0,076 m, RTF 0,744, ordem das esquinas igual à da tabela. Execução 2: `FAILSAFE reason=link_lost` em t_s=3,557 (`/odom parado há 0.323 s`, estado `WAIT_TRAFFIC_LIGHT`), `corners=0`, sem verdade de campo; causa não investigada. Execução 3: `FINISHED corners=10 exit=0`, `final_distance_m=0.500` (FAIL), erro máximo 0,302 m em `corner_x3_y3` (FAIL), folga mínima 0,064 m, RTF 0,727, ordem igual à da tabela. Erro por esquina nas execuções 1 e 3 (m): 0,016/0,019, 0,064/0,065, 0,010/0,012, 0,022/0,022, 0,093/0,093, 0,135/0,138, 0,162/0,170, 0,253/0,266, 0,280/0,292, 0,290/0,302, FINISHED 0,202/0,213. Ordem em `corner_passed` (nomes `corner_x{i}_y{j}`): x2_y3, x2_y2, x1_y2, x0_y2, x0_y1, x1_y1, x2_y1, x3_y1, x3_y2, x3_y3.
+- B5: não executado (parada pela condição de B4).
+- B6: suíte `621 passed, 5 skipped` em 40,5 s, 0 `xfail`; `ruff check src tests tools --no-cache` limpo; `--mode mock --time sim` dá `corners=10 exit=0`; `--check-config` dos 4 modos dá `CONFIG OK`; `sha256sum models/signs/*.pt` igual ao `manifest.json`; `git status` do firmware vazio; `git diff --quiet` nos arquivos protegidos imprime `intactos`; `pgrep -a "gz|ros2|parameter_bridge|encoder_odom"` vazio depois de cada execução e no fim, e `DIAG leftover_processes: none` em cada uma (o gravador de pose não sobra mais).
 
 ### 9.3 Deviations from the plan
 
-- **`sign_setback_m` virou `sign_ahead_m` (0,25 m), `sign_lateral_m` 0,30 m.** As placas ficam além da esquina, não antes. Com a placa 0,30 m antes da esquina e 0,40 m ao lado, a 0,8 m ela sai do campo de visão (u = 692 px de 640); A5 exige a projeção dentro de `sign_roi` a 2,5, 1,6 e 0,8 m, e o teste confere.
-- **Caixa do `ScriptedSignDetector` na projeção da placa**, não fixa em (0,75·w, 0,3·h), para a profundidade real medida no Gazebo ser a da placa. A janela vem de `mission.json` (`sign_window_min_m`, `sign_window_max_m`).
-- **Spawn em x = 3,4258775** (era 3,50): o eixo traseiro, origem da odometria, fica `wheelbase/2` atrás do `base_link`. Com isso a pose da odometria e a do mundo coincidem. Um teste confere.
-- **Caminho da textura `model://placa_<classe>/materials/textures/<classe>.png`** em vez de relativo, mais `emissive_map`. Um teste anterior de iluminação foi enganado por um `gz sim` órfão (ver 9.4); mantive as duas mudanças por robustez, e o `emissive_map` deixa a cor da placa independente da luz.
-- **`wait_for_images` ganhou `require_depth`**, para o transporte esperar o par cor/profundidade do mesmo `stamp`.
-- **`MissionApp` ganhou `on_start` e `on_stop`** (o plano só citava `on_start`; o encerramento do sequenciador precisava de um gancho).
-- **Nó `robocar_mission` sem `use_sim_time`**: o transporte já assina `/clock` e lê os `stamp` dos cabeçalhos, e a segunda assinatura dobraria o tráfego de cerca de 900 Hz em Python.
-- **`generate-models` além de `make-textures`**: um comando só grava modelos e texturas, para uma única fonte de constantes.
-- **`JointStatePublisher` sem `update_rate`**: o plugin não tem esse parâmetro; taxa medida em `/joint_states`: cerca de 670 Hz (`/clock` 920 Hz, `/odom` 49 Hz, cor 30 Hz, profundidade 24 Hz).
-- **`--time real` explícito no gazebo é aceito**, porque `real` é o padrão e a CLI não distingue; só `--time sim` é recusado.
-- **Comando de verificação do plano com `PYTHONPATH=src` sozinho perde o `rclpy`**; o correto é `PYTHONPATH=src:$PYTHONPATH` (o roteiro e o README usam esse).
-- **Teste de texturas sem marca `slow`** (marca não registrada geraria aviso; o teste leva cerca de 3 s). As 3 placas azuis ficam `xfail(strict=False)` (5.7).
-- **Seção "Simulação" do README (só `colcon build`) substituída pela seção "Gazebo"**, que já inclui a compilação.
-- **Revisão 2:**
-  - **Sem mudança de velocidade e sem `navigation_overrides`:** a física sozinha chegou a 0,01% nas duas velocidades, então a regra de R2 não exigiu a sobreposição.
-  - **Sem mudança de atrito do piso no mundo derivado:** `mu` dos pneus de 1,5 para 3,0 não muda o raio (veja 9.4), então `generate_world` ficou como estava.
-  - **Medição do raio fora do repositório:** o roteiro de medição (publicar o `Twist` por 12 s e ajustar o círculo no eixo traseiro) ficou na pasta de rascunho, não em `tools/`. Os números de A17 saem dele.
-  - **Módulo novo `gazebo_truth.py`** em vez de acrescentar a `gazebo_harness.py` (que já passa de 500 linhas). Os limites ficam no roteiro (`ground_truth`), não no código.
-  - **Massa total mantida em 3,272 kg** (chassi 2,78 + câmera 0,072 + 4 rodas de 0,08 + 2 mangas de 0,05), contra cerca de 3,1 kg: a esfera no lugar do cilindro não depende da massa, e o raio já bate com 0,01%.
+- B1.b, segunda cláusula: em (−1; −1,1) chegando a leste com `no_right` e só a chegada como meta, norte e leste custam o mesmo (9,6 m cada: 2,2 + 2,9 + 2 + 2,5 contra 2 + 2,2 + 2,9 + 2,5). Pela 5.1, o empate vai para `prohibition_priority` (`straight` primeiro), então a saída é leste, e não norte como o texto de B1.b diz. Implementei a 5.1 sem desempate novo. O teste usa outro caso em que o ponto de passagem decide: (1; 1,1) chegando a leste com `no_right` vai a (6; 1,1) com o ponto (6; −1,1) e a (1; 4) só com a chegada.
+- Esquina que é o ponto de passagem atual: a escolha da saída persegue o ponto seguinte (a 5.1 diz "o ponto atual", o que mandaria o carro de volta à própria esquina); o índice do ponto avança ao passar a esquina, como na 5.1.
+- Testes fora da lista de 4 que tiveram de mudar por a primeira esquina passar de (−1; 4) a (1; 4) e o carro entrar na janela de placa já na largada: `test_closed_loop.py`, `test_mission.py`, `test_mission_closed_loop.py` (10 esquinas, 120 s, eventos `sign_window_entered`/`sign_window_left` antes de `finish_reached`), `test_mission_failsafe.py`, `test_ros2_mission.py`. Em `test_mission.py`, `test_finish_is_detected_inside_the_sign_window` passa a usar `sign_window_min_m` 0,3 (a chegada deixou de ser cruzada no meio da perna para (6; 4)).
+- Mudei o `README.md` (limites do `/wheel_odom` e do detector) para os fatos medidos neste ciclo.
 
 ### 9.4 Problems encountered and fixed
 
-- **Placas pretas e imagens estranhas no Gazebo.** Causa: um `gz sim` órfão de uma execução anterior (SIGINT só no `ros2 launch`) continuou vivo e respondia nos mesmos tópicos, com modelos antigos. Correção: matei o processo; o roteiro encerra o grupo de processos inteiro (SIGINT, depois SIGKILL) e imprime `leftover_processes`.
-- **Medição do raio de A14 no spawn.** O círculo de R = 0,48 m a partir da largada encosta no meio-fio (2 cm) do quarteirão. Refiz a medição depois de teletransportar o carro para (0, -3) com `gz service set_pose`.
-- **`ros2 topic echo` iniciado antes do tópico existir** gravava só o aviso. O roteiro espera `/odom` aparecer antes.
-- **Diagnóstico de A11 sem amostras** depois do encerramento da CLI (RTF abaixo de 1): o roteiro espera 4 s reais antes de ler as gravações e imprime `no samples` quando faltam.
-- **`pytest` com o ROS carregado** falha em `launch_testing` (falta `lark` no venv): usar `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1` (README).
-- **Revisão 2 (R1, causas do raio 4,2% acima do ideal, medidas com os cilindros e os parâmetros da revisão 1; a revisão 1 registrou 8,5% e 0,520 m, e a medição repetida no eixo traseiro dá +4,24% e 0,4996 m):**
-  - **Geometria do plugin e do esterço, correta.** `wheel_base` 0,148245 m = distância entre as juntas traseiras (x = -0,0741225) e as dianteiras (x = +0,0741225); `wheel_separation` 0,168 m = espaçamento das juntas traseiras; `kingpin_width` 0,1245 m = espaçamento das juntas de direção. Com δ = 0,3, as juntas de direção chegam a 0,34158 rad (interna) e 0,26723 rad (externa), o Ackermann ideal.
-  - **Velocidades das rodas traseiras, corretas.** `/joint_states` a 0,29 m/s: direita 10,487 rad/s e esquerda 7,359 rad/s, razão 1,425 (= (R + T/2)/(R - T/2) com R = 0,4792 m e T = 0,168 m); `(vd - ve)/T` = 0,605 rad/s, igual ao `angular.z` comandado.
-  - **A guinada real é menor que a imposta pelas rodas.** Pela pose real: 0,574 rad/s a 0,29 m/s (-5%) e 0,893 rad/s a 0,45 m/s (comandado 0,939, -4,9%); a velocidade do eixo traseiro é 0,287 e 0,444 m/s; o deslizamento lateral (ângulo entre o vetor velocidade e o rumo) no eixo traseiro é 0,018 rad. As rodas traseiras giram na velocidade comandada e deslizam no contato.
-  - **O atrito não é a causa.** `mu` = `mu2` de 1,5 para 3,0 nos pneus: 0,4997 m e 0,4992 m, contra 0,4996 m e 0,4993 m. O raio também não depende da velocidade (+4,24% e +4,18%). O piso é o `ground_plane` de `trekking.sdf` sem `<surface>` (atrito padrão); o carpete não tem colisão; meios-fios e canteiros são caixas de 2 cm sem `<surface>`.
-  - **Colisores das rodas:** cilindros com raio 0,0325 m e comprimento 0,0301 m (traseiras) e 0,0260 m (dianteiras), eixo ao longo de y: o raio e a orientação estão certos. A caixa de colisão do chassi vai de z = 0,03 a 0,11 m acima do `base_link`, com as rodas em z = -0,0325 m: o chassi fica a 0,0625 m do chão e não toca nele.
-  - **Causa isolada por experimento:** trocar só o cilindro pela esfera de mesmo raio nas 4 rodas leva o raio de +4,2% a +0,01%, sem mudar atrito, massa nem esterço. O cilindro apoia nas duas bordas da largura. Que isso alarga a bitola efetiva do eixo traseiro (a razão 0,949 entre a guinada real e a imposta corresponde a uma bitola de cerca de 0,177 m, contra 0,168 m) é uma inferência minha, que não isolei com outro experimento.
+- Edição em massa trocou `== 5` por `== 11` também em `test_a_failed_command_does_not_stop_the_remaining_lamps`; restaurado e conferido pela suíte.
 
 ### 9.5 Blocked or unresolved
 
-- **Detector YOLO não lê as texturas azuis** (D22). Barreira A6: as 3 placas de proibição passam nas 3 escalas, mas virar à esquerda, virar à direita e seguir em frente (azuis) não são lidas: scores abaixo de 0,1, ou nenhuma proposta, nas 3 escalas. Dois desenhos testados (setas retas; setas dobradas no estilo do CTB; variantes de azul, anel branco e fundo quadrado). Marcadas `xfail(strict=False)`. Com `--signs detector` o resultado é `sign_timeout` na primeira esquina. Pede decisão: texturas oficiais da prova (D21) ou retreino (fora deste ciclo).
-- Nenhuma condição de parada da seção 8 foi acionada.
-- **Revisão 2:** nenhuma condição de parada da revisão 2 foi acionada. A17 chegou a 0,01% com uma troca de geometria de colisão, sem mudar o núcleo, `navigation.json`, `vehicle*.json` nem as texturas. O que segue sem solução vem da revisão 1: placas azuis no YOLO (`L-015`) e fusão da IMU (`L-016`).
+- B4 reprova a verdade de campo (seção 8): `final_distance_m` 0,489 e 0,500 (limite 0,40) e erro de odometria 0,302 m em `corner_x3_y3` na execução 3 (limite 0,30). Pose real contra a odometria nas esquinas (execução 3, `d` = real − odom em x; y): perna leste da rua sul, de (−1,3; −1,1) a (5,7; −1,1): −0,038; −0,080, −0,040; −0,125, −0,043; −0,239. Na perna leste o yaw real é −0,023 rad, e a pose real fica 0,24 m ao sul da odometria em 7 m. Na chegada, odom (3,848; 4,000) e real (3,907; 3,839). A missão termina quando a odometria chega a 0,35 m da largada (`finish_radius_m`), e a pose real fica a 0,50 m. Não ajustei ganhos, tolerâncias, velocidades, `mission.json` nem a física.
+- Execução 2 de B4: `link_lost` no `/odom` em `WAIT_TRAFFIC_LIGHT` com a primeira execução limpa (`pgrep` vazio). Não reexecutei.
+- B5 não rodou.
 
 ### 9.6 Observations
 
-- **Odometria x pose real.** A pose real do Gazebo termina em (1,544; 3,581), ou seja, o carro parou contra o meio-fio do quarteirão nordeste (y = 3,5) a cerca de 1,9 m da largada, enquanto a odometria diz (3,156; 4,000) e o `FINISHED` vale pela odometria (D27). Causa provável: o raio real das curvas é cerca de 8% maior que o ideal (escorregamento), então o rumo estimado adianta cerca de 0,25 rad depois de 3 curvas à esquerda e o carro corta a última esquina (física, não ganhos).
-- **Fator de tempo real** 0,65 a 0,81 durante a missão (os gravadores de diagnóstico e o Python do transporte, com cerca de 1,6 kHz de callbacks, pesam); o Gazebo sozinho marca 1,0.
-- **`green_confirmed`** sai cerca de 1 s depois do verde do sequenciador (5 quadros de vermelho, 3 de verde na detecção real, a 30 Hz simulados).
-- **`/odom` do plugin** reporta 0,45 m/s no instante do abort e 0 logo depois; a pose real confirma a parada em cerca de 0,1 s.
-- **Estado do `.venv`**: `PyYAML` instalado; `torch` CPU conforme `memory/build`.
-- **`PROJECT.md`** e a nota de memória da quarentena já estavam modificados antes do ciclo; D27 (emenda ao `PROJECT.md`) não foi aplicada por mim (restrição: não tocar no `PROJECT.md`).
-- **`depth` a 24 Hz** contra 30 Hz da cor: quadros sem par de profundidade são descartados pela câmera (`CameraTimeoutError`) e a percepção segue com o próximo.
-- **`_para_revisar_excluir/`** não foi tocada nem usada.
-- **Revisão 2:**
-  - **Verdade de campo A18/A19, as 3 execuções seguidas de `--signs scripted`** (distâncias do eixo traseiro real; erros da odometria em cada esquina deixada e na chegada, na ordem das 4 esquinas e da chegada):
-
-    | Execução | Fim | Distância real final a `start_finish` | Erro odometria x real (esquinas 1 a 4; chegada) | Maior erro | Menor folga ao meio-fio | Fator de tempo real |
-    |---|---|---|---|---|---|---|
-    | 1 | `FINISHED corners=4 exit=0`, 45,24 s | 0,352 m | 0,018; 0,066; 0,099; 0,080; 0,085 m | 0,099 m | 0,285 m | 0,743 |
-    | 2 | `FINISHED corners=4 exit=0`, 45,21 s | 0,362 m | 0,019; 0,066; 0,100; 0,081; 0,085 m | 0,100 m | 0,285 m | 0,757 |
-    | 3 | `FINISHED corners=4 exit=0`, 45,13 s | 0,350 m | 0,019; 0,065; 0,100; 0,080; 0,084 m | 0,100 m | 0,285 m | 0,733 |
-
-    Limites: 0,40 m, 0,30 m e 0,02 m. Última linha de `DIAG`: `ground_truth OK` nas 3. O último `cmd_vel` publicado é 0 nas 3. A pose do `base_link` final é (3,2315; 3,9169), (3,2209; 3,9172) e (3,2331; 3,9181).
-  - A distância final de 0,35 a 0,36 m é perto do limite de 0,40 m: a missão declara `FINISHED` pela odometria cerca de 0,34 m antes de `start_finish` (a odometria termina em x = 3,158 m, com a chegada em x = 3,5 m), regra do núcleo que esta revisão não toca.
-  - A velocidade do carro depois do fim da missão é 0 (`DIAG gazebo_max_speed_after_1s=0.0000` no A11).
-  - O fator de tempo real 0,73 a 0,76 inclui os gravadores de diagnóstico; o Gazebo sozinho marca 1,0.
+- Com a primeira esquina a 2,5 m da largada e `sign_window_max_m` 2,5, a janela de placa abre no mesmo ciclo do verde.
+- O desvio da pose real em relação à odometria nesta rota aparece como erro de rumo (yaw real −0,023 rad na perna leste), não como erro de escolha de saída (a ordem das esquinas confere); a causa na odometria não foi investigada: a rota D35 tem 10 esquinas contra 4 do Cycle 6, e o erro cresce monotonicamente até a 10ª esquina (0,29 a 0,30 m, no limite).
+- O trace de pose da execução 1 está em `robocar/.colcon/log/pose_trace_20261204_023130.csv` e o da 3 em `pose_trace_20261204_023419.csv`, com os logs `mission_*` do mesmo carimbo.
 
 ### 9.7 Proposed next steps
 
-- Decidir D21 (texturas oficiais) ou um retreino do detector com placas azuis; só então `--signs detector` pode fechar a missão no Gazebo.
-- Reduzir o erro de rumo da odometria nas curvas (por exemplo, calibrar a odometria no simulador ou fundir a IMU, hoje fora da missão) antes de confiar na pose do Gazebo.
-- Aplicar a emenda D27 ao `PROJECT.md` (item do planejador).
-- **Revisão 2:**
-  - Se a odometria precisar corrigir o escorregamento real do carro, a IMU entra por `L-016`; com a física corrigida, o erro odometria x real ficou em até 0,10 m no Gazebo.
-  - A distância final de 0,35 a 0,36 m (limite 0,40 m) pode ser refinada no núcleo da missão (`goal_tolerance_m` e a regra de `finish_reached`), fora do escopo desta revisão.
-  - A medição do raio em regime (A17) pode virar um roteiro de `tools/` se o humano quiser repeti-la no futuro.
+- O planejador decide o que fazer com o desvio de yaw da odometria de rodas em rotas longas (limite de 0,40 m na chegada e de 0,30 m por esquina), e se `finish_radius_m` e a chegada continuam como estão.
+- Depois da decisão, reexecutar B4 (3x) e B5.
+
+### 9R. Report da rev. 2
+
+#### 9R.1 Implemented
+
+- `odom_track_width_m` (D36): campo novo e obrigatório (`gt=0`) do `VehicleConfig` em `src/robocar/settings.py`; `src/robocar/odometry.py` integra o rumo com ela (`odometry.py:63`); `tools/encoder_odom_node.py` herda isso pela `WheelOdometry` (saiu o atributo morto `_track_width_m`). `kinematics.py` e `gazebo_truth.py` não foram tocados e seguem na geométrica. `--check-config` imprime a linha `odom_track_width_m=... (bitola efetiva da odometria)` (`src/robocar/app.py`).
+- `config/vehicle.json`: `odom_track_width_m` = 0,168, `todo` "calibrar na pista (docs/checklist-pista.md)". `config/vehicle_sim.json`: `odom_track_width_m` = 0,1791 (média de B7), `todo` com data, ferramenta e números. Nenhuma outra chave mudou (`git diff -U0` dos dois só mostra a chave nova).
+- `tools/calibrate_odom_track.py` (nó `rclpy` importado dentro de `_run`; manobra, medição, ajuste e portões em funções puras; subcomandos `run`, `analyze`, `gate`) e `tools/calibrate_odom_track.sh` (Gazebo headless, mesmo `trap` e `pgrep` do roteiro da missão, `CALIB_START` e `CALIB_STEER` opcionais). `tests/test_calibrate_odom_track.py` (10 testes).
+- B8: `tools/run_gazebo_mission.sh` só sobe os 3 `ros2 topic echo` de diagnóstico (`/cmd_vel`, `/odom`, `/wheel_odom`) com `--sigint-after`, e só imprime os `DIAG` que dependem deles nesse caso.
+- Testes: `tests/test_odometry.py` (yaw segue a efetiva; `kinematics.py` e `gazebo_truth.py` não citam `odom_track_width_m`), `tests/test_encoder_odom_node.py` (efetiva no nó; os 2 testes que usavam a geométrica passam à efetiva), `tests/test_settings.py` (carrega nos dois JSONs; rejeita nula, 0, negativa e ausente), `tests/test_layout.py`. O teste de ida e volta da cinemática (`test_arc_yaw_rate_matches_v_tan_delta_over_wheelbase`) fixa a efetiva igual à geométrica, porque a cinemática é geométrica.
+- `README.md`, `docs/checklist-pista.md` (item de calibração da bitola no carro real) e `docs/contrato-ros2.md` (uma frase na seção 7).
+
+#### 9R.2 Verification results
+
+- **B7, portões: PASSAM.** A manobra usa o esterço máximo (`max_steer_rad` = 0,5236, que é o que o `kp_yaw` satura nas curvas das esquinas) e a velocidade `corner_speed_m_s` = 0,29 m/s do `navigation.json`; retas a `cruise_speed_m_s` = 0,45 m/s; curvas com duração 1,2× a de 90° comandada (o Gazebo realiza ~82% do `ω` comandado), o que dá 87,4° a 89,0° por curva. Pose inicial `(7,5; −2,0)`, yaw 0, a leste da arena. Execuções de B7 (as preliminares estão em 9R.3):
+
+  | Execução | b_left | b_right | b_eff | deriva (rad/m) | curvas |
+  |---|---|---|---|---|---|
+  | 1 (`calib_20261204_091550.log`) | 0,17980 | 0,17845 | 0,17912 | 0,00000 | 8 |
+  | 2 (`calib_20261204_091745.log`) | 0,17975 | 0,17850 | 0,17912 | 0,00000 | 8 |
+
+  `|b_left−b_right|/média` = 0,70% e 0,75% (< 2%); `b_eff` das 2 execuções difere 0,0000 (< 1%); deriva 0 (< 0,005); `b_eff` dentro de [0,143; 0,193]. Valor escrito: **0,1791** (média 0,17912, a 0,1 mm), contra 0,168 geométrico (+6,6%).
+- **B7, esterço menor (diagnóstico, não grava nada):** `CALIB_STEER=0.40`: b_left 0,17433, b_right 0,17390, b_eff 0,17411; `CALIB_STEER=0.30`: b_left 0,17205, b_right 0,17176, b_eff 0,17190. A bitola efetiva cresce com o esterço (0,1719 a 0,30 rad, 0,1741 a 0,40 rad, 0,1791 a 0,5236 rad).
+- **B8, causa e correção:** ver 9R.3 e 9R.6. Prova: 5 subidas seguidas sem `link_lost` com o roteiro corrigido (3 de B4 e 2 do modo curto `--max-duration-s 12`, que espera o verde e termina por tempo: `RESULT ... reason=aborted exit=3`).
+- **B9:** testes acima; `grep`/teste de que `kinematics.py` e `gazebo_truth.py` só citam `track_width_rear_m`; `load_vehicle` rejeita a chave nula, 0, negativa e ausente.
+- **B4: REPROVADO nas 3 execuções.** O roteiro dá `FINISHED corners=10 exit=0` e a ordem das esquinas em `corner_passed` é a da tabela D35, mas a verdade de campo falha (código 5). Com `odom_track_width_m` = 0,1791:
+
+  | Execução | final_distance_m (≤ 0,40) | erro máx. por esquina (≤ 0,30) | folga mín. (> 0,02) | ordem |
+  |---|---|---|---|---|
+  | 1 | 6,105 | 7,934 m em `corner_x3_y3` | −0,385 | OK |
+  | 2 | 6,096 | 7,930 m em `corner_x3_y3` | −0,390 | OK |
+  | 3 | 6,097 | 7,929 m em `corner_x3_y3` | −0,390 | OK |
+
+  Erro por esquina da execução 1 (m): 0,014; 0,206; 0,269; 0,268; 0,388; 0,840; 1,765; 6,615; 6,936; 7,934; FINISHED 6,358. As execuções 2 e 3 repetem esses valores a menos de 0,03 m nas 7 primeiras. A rev. 1 (0,168) deu 0,016/0,019; 0,064/0,065; 0,010/0,012; 0,022/0,022; 0,093/0,093; 0,135/0,138; 0,162/0,170; 0,253/0,266; 0,280/0,292; 0,290/0,302 e chegada a 0,489 e 0,500 m. Poses reais nas esquinas da execução 1 (x; y; yaw): `corner_x2_y3` (1,221; 4,000; 3,142), `corner_x2_y2` (1,208; 1,348; −1,482), `corner_x1_y2` (−0,539; 1,106; 3,141), `corner_x0_y2` (−5,528; 1,129; 3,137), `corner_x0_y1` (−5,613; −0,824; −1,484); as execuções 2 e 3 dão os mesmos valores a menos de 0,01 m e 0,002 rad. RTF 0,81. `pgrep -a "gz|ros2|parameter_bridge|encoder_odom"` vazio depois de cada uma e `DIAG leftover_processes: none`.
+- **B5:** não executado (parada pela seção 8R).
+- **B6 / seção 7:** suíte `640 passed, 5 skipped` em 40,08 s, 0 `xfail`; `ruff check src tests tools --no-cache` limpo; `--mode mock --time sim` dá `corners=10 exit=0`; `--check-config` dos 4 modos dá `CONFIG OK` (a linha `odom_track_width_m=` sai com 0,1791 em `mock` e `gazebo` e 0,168 em `esp32` e `ros2`); `git diff --quiet` dos arquivos de 7R imprime `intactos`; o `git diff` dos `vehicle*.json` só mostra a chave `odom_track_width_m`; `sim/robot_description`, `launch`, `trekking.sdf`, `mission.json`, `vision.json`, `bridge.json`, `gazebo.json`, `signs/` e `kinematics.py` sem diferença; firmware sem mudança; pesos não tocados.
+
+#### 9R.3 Deviations from the plan
+
+- **Pose da calibração fora da arena.** Não há trecho da arena livre de quarteirões, meio-fios e rotatória para 4+4 curvas de 90° com retas de 1 m: as ruas têm 0,8 a 1 m de largura. Pus o carro em `(7,5; −2,0)`, yaw 0, a leste da arena (x > 6,5). O chão do Gazebo é um único plano (`ground_plane`, atrito padrão): o asfalto, os quarteirões e o meio-fio de 2 cm só existem no visual e em `col_*`, e a manobra de ~4 m a leste não encosta em nada. Não foi feita uma volta completa no lugar.
+- **Duração das curvas × 1,2** (`--turn-scale`, padrão 1,2): na execução preliminar (esterço máximo, escala 1,0, `calib_20261204_091118.log`) o giro real saía em ~74° (1,25 a 1,30 rad) por o Gazebo realizar ~82% do `ω` comandado; com a escala ficou em 87,4° a 89,0°. Essa execução preliminar deu b_left 0,17917, b_right 0,17785, b_eff 0,17851 e uma segunda, já com a escala, b_eff 0,17938 (`calib_20261204_091342.log`); nenhuma das duas entra nas 2 execuções de B7.
+- **`b_eff`** é `Σ|Δs_R−Δs_L| / Σ|Δθ_real|` sobre as 8 curvas (a soma com sinal se anularia); `b_left` e `b_right` são as razões das somas com sinal por lado.
+- **Mock não foi alterado.** O `MockEsp32Device` gera ticks com a bitola geométrica e a odometria da missão agora usa a efetiva do `vehicle_sim.json` (0,1791): no `mock` a odometria sub-registra o giro em ~6%. O `mock` fecha o laço na própria odometria e não tem pose real, então `corners=10 exit=0` não muda; não mexi em `mock_esp32.py`, que não está no escopo.
+- **B8 mexeu em `tools/run_gazebo_mission.sh`** (previsto em 0.2): os `echo` de diagnóstico só sobem com `--sigint-after`. Os `DIAG last_cmd_vel`, `odom_last_twist_linear_x`, `wheel_odom_last_twist_linear_x` e os de depois do aborto só saem com `--sigint-after`.
+- `tools/calibrate_odom_track.py` ganhou `--steer-rad` e `calibrate_odom_track.sh` a variável `CALIB_STEER` (não previstos) para o diagnóstico de esterço menor.
+
+#### 9R.4 Problems encountered and fixed
+
+- `test_arc_yaw_rate_matches_v_tan_delta_over_wheelbase` quebrou com a bitola efetiva ≠ geométrica (a cinemática é geométrica); o teste fixa a efetiva igual à geométrica, que é o que a ida e volta cinemática exige.
+- O `ruff` pegou 5 avisos nos arquivos novos (C402 e S110/BLE001); corrigidos.
+- `pgrep` do `cleanup` e `DIAG leftover_processes` listaram o próprio shell do agente nas execuções em que o texto do comando continha `encoder_odom`; é falso positivo do padrão `.*encoder_odom`, e o `pgrep` à parte deu vazio.
+
+#### 9R.5 Blocked or unresolved
+
+- **B4 reprova com o valor calibrado (condição de 8R).** Pior que a rev. 1: a pose real termina a 6,1 m da largada e o erro por esquina passa de 0,30 m já na 5ª esquina. A causa está na própria calibração: a bitola efetiva medida a esterço máximo (0,1791 m) não vale para as curvas da missão. Depois da 1ª curva (yaw esperado −π/2), o rumo real nas execuções 1 a 3 é −1,482 rad, isto é, o carro girou 0,089 rad (5,7%) mais do que a odometria com 0,1791 acredita; isso corresponde a uma bitola efetiva de cerca de 0,169 m nas curvas da missão (estimativa pelo rumo real, não medida por B7). O esterço da missão cai conforme o erro de rumo fecha (`kp_yaw` × erro, saturado em 0,5236 só nos primeiros ~36° do erro), e a bitola efetiva medida cresce com o esterço (0,1719 m a 0,30 rad, 0,1741 m a 0,40 rad, 0,1791 m a 0,5236 rad). A 5.4 pede os valores "do guiamento nas esquinas", e usei o esterço saturado. Não regravei `vehicle_sim.json`, não ajustei nada e não executei B5.
+- O valor 0,1791 que B7 mandou gravar continua em `config/vehicle_sim.json`; a rev. 1 (0,168) dava 0,49 a 0,50 m na chegada.
+
+#### 9R.6 Observations
+
+- **B8, medições.** Nas subidas do roteiro até o verde com os 3 `echo` ligados, `link_lost` em 7 de 14 (3 execuções: 1/3, 3/6, 3/5), todas em `WAIT_TRAFFIC_LIGHT` entre 1,2 e 6,1 s de tempo simulado, com `/odom parado há` 0,253 a 0,313 s. Sem nenhum `echo`: 0 de 6. Sem o `echo` do `/wheel_odom` e com os outros 2: 1 de 8. Os 3 `echo` com `--qos-reliability best_effort`: 1 de 6. Com o roteiro corrigido: 0 de 5 (3 de B4 e 2 curtas). Intervalos medidos por um subscritor `best_effort` à parte e dentro da CLI: nas execuções boas, o maior intervalo de chegada do `/joint_states` é 0,10 s de parede e 0,005 s de simulação, e o do `/wheel_odom` 0,13 s de parede e 0,02 s de simulação, na janela de 12 s de simulação até depois do verde. Nas execuções com `link_lost` (8 com subscritor à parte; as de `best_effort` entram), em 6 o `/wheel_odom` chega com intervalo de simulação de 0,106 a 0,277 s (0,223 s e 0,277 s nas maiores; os de parede são de 0,13 a 0,36 s), enquanto o `/joint_states` do mesmo subscritor não tem intervalo de simulação acima de 0,17 s; em 2 (carimbos 093020 e 093236) o subscritor à parte não viu intervalo acima de 0,13 s de parede. Dentro da CLI de uma execução com falha, o callback do `/wheel_odom` ficou 0,347 s de parede sem chamar (e o relógio visto andou 0,329 s) com o `/clock` chegando sem interrupção e com stamps consecutivos (0,020 s) no `/wheel_odom` depois do buraco; o callback do nó de encoders, numa execução instrumentada, não tem intervalo de entrada acima de 0,13 s de parede e leva 0,0 ms por mensagem. Há também uma parada de ~0,34 s de parede em `/clock`, `/joint_states` e `/wheel_odom` quando o semáforo acende o vermelho (`red_at_s` = 2,0 s, `gz service set_pose` da lâmpada), com salto de relógio de 0,10 a 0,15 s de simulação nas execuções em que apareceu (abaixo do `link_timeout_s`).
+  Conclusão: o atraso de entrega do `/wheel_odom` à CLI na largada acontece fora do nó (a publicação e as juntas seguem contínuas), e a taxa de falha acompanha o número de processos `ros2 topic echo` do roteiro. O mecanismo exato dentro do DDS não foi isolado. Uma execução instrumentada (3 `echo` ligados, 1 de 5) terminou em `camera_stale` por 0,505 s em um trecho com tempo simulado a ~0,2 do tempo real; é do mesmo tipo (atraso de entrega, aqui da câmera), e não aconteceu depois da correção.
+- O valor de `b_eff` do carro simulado depende do esterço (0,1719 m, 0,1741 m e 0,1791 m a 0,30, 0,40 e 0,5236 rad), e a deriva nas retas é 0 (o plugin anda reto exatamente), então a 5.4, com uma única constante, só pode acertar a média das curvas da missão se o esterço dela for o das curvas da missão.
+- O trace de pose, o log da missão e os CSV das 3 execuções de B4 estão em `robocar/.colcon/log/` (carimbos 20261204_094942, 095156, 095431); os da calibração, em `calib_*_20261204_091550.*` e `calib_*_20261204_091745.*`.
+
+#### 9R.7 Proposed next steps
+
+- O planejador decide como calibrar a constante: pelo esterço médio das curvas da missão (a medida a 0,30 rad dá 0,1719 m e a estimativa pelo rumo real da missão dá ~0,169 m), ou por uma manobra que reproduza o perfil de esterço do guiamento (curva de 90° com o `CircuitNavigator` em malha fechada), ou por corrigir a odometria em função do esterço.
+- Decidir se `link_lost` na largada deve virar item de robustez do transporte (a CLI lê o `/wheel_odom` com QoS `best_effort`, o nó o publica `reliable`) em vez de depender de menos processos de diagnóstico no roteiro.
+- Depois da decisão, reexecutar B4 (3x) e B5.
+
+### 9R3. Report da rev. 3
+
+<Written by the coder.>
+
+### 9R3. Report da rev. 3
+
+#### 9R3.1 Implemented
+
+- `vehicle_sim.json` voltou a 0,168 antes de medir (C1) e, depois dos portões, recebeu `odom_track_width_m` = **0,1662** com `todo` (data, ferramenta, método "perfil da missão", números). O `git diff -U0` do arquivo só mostra a chave.
+- `tools/calibrate_odom_track.py`: subcomandos `record` (gravador passivo de `/joint_states`, só assina), `analyze-mission` (janelas de curva pelo rumo real, `CALIBM ...` e CSV por curva) e `gate-mission` (portão de C1). O esterço fixo da rev. 2 (`run`/`analyze`/`gate`) continua como diagnóstico. `tools/run_gazebo_mission.sh` ganhou `--record-joints ARQ.csv`. Testes novos em `tests/test_calibrate_odom_track.py` (14 no total): janelas de curva (inclusive na virada de ±π e desvio que volta ao mesmo cardeal), `b_i` mín./máx./à direita, portões.
+- C2: `MockEsp32Device` gera a diferença de ticks entre as rodas com `odom_track_width_m` (`dataclasses.replace(vehicle, track_width_rear_m=vehicle.odom_track_width_m)` só para a física do mock; `kinematics.py` intacto). Teste em `tests/test_mock_esp32.py`: com a efetiva 10% abaixo da geométrica, o yaw da `WheelOdometry` fica a 3% do `v·tan(δ)/L·t`.
+- C4: `docs/checklist-pista.md` calibra no perfil de curva do percurso (esterço fixo como checagem opcional); `README.md` descreve `--record-joints` e `analyze-mission`.
+
+#### 9R3.2 Verification results
+
+- **C1: portão passa.** Critério da janela de curva: começa na última amostra em que o rumo real está a menos de 0,02 rad do cardeal da reta e termina na primeira a menos de 0,02 rad do cardeal seguinte (ou 2 s depois de chegar a 0,087 rad dele); `b_i = |Δs_R − Δs_L| / |Δθ_real|`. A rota tem 6 curvas (esquinas 1, 2, 4, 5, 8 e 10; as outras 4 esquinas seguem em frente) e não 10: 5 à esquerda e 1 à direita. Duas missões `--signs scripted` com 0,168 (só calibração; `FINISHED corners=10`, `final_distance_m` 0,498 e 0,490 como na rev. 1):
+
+  | Execução | b_eff | b_i mín. | b_i máx. | curva à direita | curvas |
+  |---|---|---|---|---|---|
+  | 1 (`calibm_20261204_100657.log`) | 0,16616 | 0,16382 | 0,16976 | 0,16976 | 6 |
+  | 2 (`calibm_20261204_100928.log`) | 0,16620 | 0,16365 | 0,16965 | 0,16965 | 6 |
+
+  `b_i` por curva (exec. 1): 0,16689; 0,16976 (direita); 0,16640; 0,16554; 0,16454; 0,16382. Exec. 2: 0,16719; 0,16965 (direita); 0,16689; 0,16528; 0,16455; 0,16365. As 2 `b_eff` diferem 0,02% (< 1%) e estão em [0,160; 0,180]. Valor gravado: média 0,16618, a 0,1 mm = **0,1662**. Giro real por curva 87,8° a 88,5°.
+- **C2:** suíte `645 passed, 5 skipped`; o `--mode mock --time sim` dá `corners=10 exit=0`.
+- **C3, B4: REPROVADO** (2 execuções com falha da verdade de campo; a 3ª foi interrompida por `link_lost`, ver abaixo). Com 0,1662, `FINISHED corners=10 exit=0` e ordem das esquinas igual à da tabela nas execuções 1 e 2:
+
+  | Execução | final_distance_m (≤ 0,40) | erro máx. por esquina (≤ 0,30) | folga mín. (> 0,02) |
+  |---|---|---|---|
+  | 1 | 5,993 | 7,073 m em `corner_x3_y3` | −0,077 |
+  | 2 | 6,003 | 7,082 m em `corner_x3_y3` | −0,078 |
+  | 3 | sem verdade de campo (`FAILSAFE link_lost`, `corners=7`) | | |
+
+  Erro por esquina (m), da 1ª à 10ª e chegada:
+
+  | Revisão | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | chegada |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | rev. 1 (0,168, exec. 1) | 0,016 | 0,064 | 0,010 | 0,022 | 0,093 | 0,135 | 0,162 | 0,253 | 0,280 | 0,290 | 0,202 (final 0,489) |
+  | rev. 2 (0,1791, exec. 1) | 0,014 | 0,206 | 0,269 | 0,268 | 0,388 | 0,840 | 1,765 | 6,615 | 6,936 | 7,934 | 6,358 (final 6,105) |
+  | rev. 3 (0,1662, exec. 1) | 0,015 | 0,099 | 0,052 | 0,056 | 0,159 | 0,295 | 0,418 | 4,430 | 5,263 | 7,073 | 6,128 (final 5,993) |
+  | rev. 3 (0,1662, exec. 2) | 0,018 | 0,096 | 0,052 | 0,058 | 0,159 | 0,296 | 0,408 | 4,427 | 5,267 | 7,082 | 6,139 (final 6,003) |
+
+  Poses reais nas esquinas (exec. 1; x; y; yaw): `corner_x2_y3` (1,220; 4,000; 3,142), `corner_x2_y2` (0,912; 1,349; −1,597), `corner_x1_y2` (−0,848; 1,114; 3,140), `corner_x0_y2` (−5,848; 1,130; 3,139), `corner_x0_y1` (−6,143; −0,825; −1,598), `corner_x1_y1` (−1,401; −1,318; −0,055). A exec. 2 repete a menos de 0,006 m. RTF das execuções 1 e 2: 0,76 e 0,78. Execução 3: `link_lost` de 3,18 s reais (`link_timeout_real_s` 2,0) em t_s 68,7, RTF 0,085 (808 s reais para 68,6 s simulados).
+- **B5:** não executado (parada de 8R).
+- **Suíte/ruff:** `645 passed, 5 skipped` em 40,08 s (84,68 s na última passagem, com a máquina carregada, ver Observations); `ruff check src tests tools --no-cache` limpo; `--check-config` dos 4 modos `CONFIG OK` (`odom_track_width_m=0,1662` em `mock` e `gazebo`, 0,168 em `esp32` e `ros2`); `git diff --quiet` dos arquivos de 7R: `intactos`.
+
+#### 9R3.3 Deviations from the plan
+
+- "10 curvas" virou 6 janelas (a rota só curva em 6 das 10 esquinas). O critério de janela é por rumo real cardeal a cardeal, o que exclui a rampa de entrada da curva e as correções de rumo nas retas; não conferi se isso explica a diferença para o resultado da missão (ver 9R3.5).
+- Execução 3 de B4 interrompida: ao terminar, um `pgrep` encontrou um `tools/run_gazebo_mission.sh --signs scripted --gui` que não é meu (pai PID 90513, iniciado depois das minhas execuções 1 e 2), com `gz sim` e um `gz topic` de pose no ar. Não o encerrei. Ele explica a carga da máquina (load 5,2) e o RTF 0,085 da execução 3; um simulador de outra execução na mesma rede de `gz-transport` pode ter cruzado tópicos com a minha execução 3. As execuções 1 e 2 (RTF ~0,77, `pgrep` vazio ao fim) não mostram esse efeito.
+
+#### 9R3.4 Problems encountered and fixed
+
+- Nenhum além do `ruff` (S110/BLE001 no gravador), corrigido.
+
+#### 9R3.5 Blocked or unresolved
+
+- **B4 reprova também com 0,1662 (8R).** O erro por esquina melhora em relação à rev. 2 e piora em relação à rev. 1 desde a 2ª esquina (0,099 contra 0,064), passa de 0,30 m na 7ª (0,41), e a partir da 8ª o carro sai da rota (4,4 m, folga −0,08 m). Rumo real depois da 1ª curva (esperado −π/2 = −1,571): −1,482 com 0,1791 (rev. 2), −1,597 com 0,1662 (rev. 3): 0,089 rad a mais e 0,026 rad a menos que 90°. Interpolando linearmente, o rumo da 1ª curva fecha em ~0,169 m, não em 0,1662 m. O valor medido pelas curvas isoladas (cardeal a cardeal) não é o que zera o rumo na missão; as retas entre as curvas (correção de rumo, esterço pequeno, `b` perto de 0,168 a 0,172 pela varredura da rev. 2) também integram o rumo e não entram em `b_i`.
+- O `vehicle_sim.json` fica com 0,1662, que o portão de C1 mandou gravar.
+- B5 não rodou.
+
+#### 9R3.6 Observations
+
+- A varredura de esterço fixo da rev. 2 (0,30 rad: 0,1719; 0,40: 0,1741; 0,5236: 0,1791) e as curvas da missão (0,1637 a 0,1698) dão bitolas efetivas que se afastam da geométrica 0,168 em sentidos opostos, o que sugere um efeito de transiente (rampa de esterço/aceleração) e não só um valor constante por esterço.
+- Um critério alternativo de calibração de rumo que cabe no código: ajustar a bitola que zera o `Δθ` acumulado da odometria contra o real ao longo da rota inteira (não por curva); não implementei.
+- A suíte levou 84,68 s na última passagem (limite 75 s) com a execução `--gui` de terceiros competindo por CPU; as passagens anteriores deram 40,08 s.
+- Arquivos: `robocar/.colcon/log/mission_joints_c1_{1,2}.csv`, `calibm_turns_*.csv`, `calibm_*.log` e `pose_trace_20261204_{100657,100928,101308,101528,101752}.csv` com os `mission_*.log`.
+
+#### 9R3.7 Proposed next steps
+
+- O planejador decide entre (a) calibrar contra o rumo acumulado da rota inteira (uma única constante que zera o erro de rumo ao fim de uma volta), (b) incluir as retas e a rampa no `b_eff` (janela de curva a curva incluindo as correções), (c) tornar a odometria dependente do esterço. O ponto de partida é ~0,169 m (zera o rumo da 1ª curva).
+- Reexecutar B4 (3x) e B5 só com a máquina livre (sem outra execução do Gazebo no ar).
+
+### 9R4. Report da rev. 4
+
+<Written by the coder.>
+
+### 9R4. Report da rev. 4
+
+#### 9R4.1 Implemented
+
+- D1: `config/mission.json` `finish_radius_m` 0,35 → 0,18 (só essa linha). `tests/test_settings.py` (valor) e `tests/test_mission.py`: o teste `test_finish_is_detected_inside_the_sign_window` virou `test_finish_is_detected_after_the_sign_window_closes`, porque com `finish_radius_m` 0,18 e `sign_window_min_m` acima da tolerância de chegada (0,18) a chegada deixou de poder cair dentro da janela de placa; agora confere `finish_reached` vindo de `NAVIGATE_TO_WAYPOINT`.
+- D2: `config/vehicle_sim.json` `odom_track_width_m` = 0,169, com o `todo` pedido. `docs/checklist-pista.md`: a calibração final se confere pela volta inteira.
+- D3: `sim/trekking_gazebo/launch/spawn_robot.launch.py` ganhou o argumento `gui_render_engine` (padrão `ogre2`) no `--render-engine` da interface; `tools/run_gazebo_mission.sh` aceita `--gui-engine ogre|ogre2` (padrão `ogre2`, valida o valor) e repassa. README: opção na tabela e o comando para assistir.
+
+#### 9R4.2 Verification results
+
+- **D3:** com nenhum `gz sim` de outra pessoa no ar, subi o launch com `headless:=false gui_render_engine:=ogre2` (mundo `trekking_mission.sdf`): `gz sim -r -v4 --render-engine ogre2`, `gz sim gui` vivo aos 24 s, 0 linhas com `error`/`fail` no log, plugin `gz-rendering-ogre2` carregado na interface e no servidor; encerrado em seguida (`pgrep` vazio).
+- **B4: PASSA nas 3 execuções** (`--signs scripted`, `pgrep` vazio ao fim de cada, sem `gz sim` alheio no ar antes de cada uma, RTF 0,72 a 0,76, sem `link_lost`):
+
+  | Execução | resultado | final_distance_m (≤ 0,40) | erro máx. por esquina (≤ 0,30) | folga mín. (> 0,02) | ordem |
+  |---|---|---|---|---|---|
+  | 1 | FINISHED corners=10 exit=0 | 0,207 | 0,071 m | 0,233 | = D35 |
+  | 2 | FINISHED corners=10 exit=0 | 0,210 | 0,073 m | 0,234 | = D35 |
+  | 3 | FINISHED corners=10 exit=0 | 0,212 | 0,075 m | 0,235 | = D35 |
+
+  Erro por esquina da execução 1 (m): 0,014; 0,049; 0,019; 0,026; 0,061; 0,069; 0,067; 0,070; 0,069; 0,071; chegada 0,046. Rev. 1 (0,168, `finish_radius_m` 0,35): máximo 0,290 a 0,302 m e chegada a 0,489 e 0,500 m. Ordem em `corner_passed`: x2_y3, x2_y2, x1_y2, x0_y2, x0_y1, x1_y1, x2_y1, x3_y1, x3_y2, x3_y3.
+- **B5: FALHOU por leitura de placa (D22), 1 execução** (`--signs detector`; `FAILSAFE reason=sign_timeout elapsed_s=86,16 corners=8 exit=1`, sem verdade de campo porque a missão não terminou; RTF 0,70). Placas confirmadas contra a tabela D35:
+
+  | # | Esquina | D35 | `sign_confirmed` | best_score | depth_m |
+  |---|---|---|---|---|---|
+  | 1 | x2_y3 | no_straight | no_straight | 0,960 | 1,284 |
+  | 2 | x2_y2 | right | right | 0,938 | 2,313 |
+  | 3 | x1_y2 | straight | straight | 0,961 | 1,463 |
+  | 4 | x0_y2 | left | left | 0,971 | 1,704 |
+  | 5 | x0_y1 | no_straight | no_straight | 0,959 | 1,590 |
+  | 6 | x1_y1 | no_right | sem leitura na janela (`sign_window_left`); em `CORNER_WAIT_SIGN` confirmou **no_left** | 0,932 | 2,419 |
+  | 7 | x2_y1 | no_left | no_left | 0,939 | 1,943 |
+  | 8 | x3_y1 | left | left | 0,972 | 2,358 |
+  | 9 | x3_y2 | straight | nenhuma: `sign_timeout` ("sem placa confirmada há 5,004 s") em t_s 95,116 | | |
+  | 10 | x3_y3 | left | não chegou | | |
+
+  Leitura certa em 7 das 9 esquinas alcançadas. Na esquina 6 a leitura (no_left) é a da placa da esquina seguinte (x2_y1, `no_left`), vista de 2,4 m, e o carro saiu pela mesma saída (reto) que o `no_right` daria; na 9, o detector não confirmou a `straight` a tempo. Não ajustei `mission.json`, `vision.json` nem pesos. Ordem das 8 esquinas passadas igual à da tabela. `DIAG leftover_processes: none`.
+- **Suíte/ruff:** `645 passed, 5 skipped` em 43,64 s, 0 `xfail`; `ruff check src tests tools --no-cache` limpo; `--mode mock --time sim` dá `corners=10 exit=0`; `--check-config` dos 4 modos `CONFIG OK` (`odom_track_width_m` 0,169 em `mock` e `gazebo`, 0,168 em `esp32` e `ros2`); `git diff --quiet` de `sim/robot_description`, `trekking.sdf`, `vision.json`, `bridge.json`, `gazebo.json`, `signs/` e `kinematics.py`: `intactos` (o `launch`, o `mission.json` e o `vehicle_sim.json` mudaram por D1 a D3).
+
+#### 9R4.3 Deviations from the plan
+
+- O teste de chegada dentro da janela de placa foi reescrito (ver 9R4.1), o que o plano não previa.
+- B5 só rodou 1 vez: a falha é de leitura (D22), não um motivo alheio à visão.
+
+#### 9R4.4 Problems encountered and fixed
+
+- Nenhum.
+
+#### 9R4.5 Blocked or unresolved
+
+- B5 não termina com `FINISHED`: placas 6 (`no_right`, lida como `no_left` fora da janela) e 9 (`straight`, não lida) falharam com o detector real. Registrado como D22.
+
+#### 9R4.6 Observations
+
+- Com `finish_radius_m` 0,18 a chegada acontece a 0,21 m da largada pela pose real (0,046 m pela odometria) e a odometria erra no máximo 0,075 m em 34 m, longe do limite de 0,30 m.
+- A execução de B5 largou a ~18 s de simulação (o semáforo e a câmera demoraram mais que nas de B4) e as placas confirmadas têm `depth_m` de 1,28 a 2,42 m.
+- Arquivos: logs, `pose_trace_*` e `mission_*` em `robocar/.colcon/log/` (B4: carimbos 10:49 a 10:54; B5: 10:55).
+
+#### 9R4.7 Proposed next steps
+
+- Decidir se as 2 falhas de leitura do detector (placas `no_right` na esquina 6 e `straight` na 9) viram trabalho de visão ou de janela de placa, já que `mission.json` e `vision.json` ficaram intactos.
+
+### 9R5. Report da rev. 5
+
+#### 9R5.1 Implemented
+
+- E2: `src/robocar/mission/perception.py`: `DetectorProcessor.process` passa a escolher, entre as detecções aceitas (score ≥ `confidence`, centro dentro da ROI), a placa **mais próxima pela profundidade mediana** (`median_depth_m` sobre a caixa); sem profundidade usa a maior área da caixa; empate pelo maior score (D37). Devolve um `SignObservation` "accepted" com a rota da escolhida, no lugar do "ambiguous" do `detect`. `signs/**` não foi tocado.
+- Testes: 5 novos em `tests/test_perception.py` (a mais próxima vence mesmo com score menor e não é ambígua; sem profundidade vence a maior caixa; abaixo do limiar não é candidata; profundidades iguais, vence o maior score; detecção única como antes).
+
+#### 9R5.2 Verification results
+
+- **E1 (hipótese CONFIRMADA)**, quadros por `set_pose` (cantos 6 e 9, 3 poses cada), todas as detecções do modelo (limiar 0,4, ROI x≥0,5, y≤0,75):
+
+  | Pose | detecção | score | profundidade (m) | `detect` |
+  |---|---|---|---|---|
+  | canto 6, x=-1,8 | no_right / no_left / no_left | 0,966 / 0,675 / 0,012 | 0,96 / 2,96 / 7,96 | ambiguous |
+  | canto 6, x=-2,5 | no_right / no_left | 0,956 / 0,795 | 1,66 / 3,66 | ambiguous |
+  | canto 6, x=-3,5 | no_right / no_left | 0,868 / 0,528 | 2,66 / 4,66 | ambiguous |
+  | canto 9, y=-0,6 | straight / left | 0,928 / 0,293 | 1,86 / 4,76 | accepted (straight) |
+  | canto 9, y=0,0 | straight / left | 0,967 / 0,579 | 1,26 / 4,16 | ambiguous |
+  | canto 9, y=0,5 | straight / left | 0,973 / 0,486 | 0,76 / 3,66 | ambiguous |
+
+  A placa da esquina seguinte, colinear atrás, pontua ≥ 0,4 na maioria dos quadros e o `detect` devolve "ambiguous" (rota None); a mais próxima é sempre a placa certa. Com E2 os 6 quadros dão a rota e a profundidade certas.
+- **E3:** não acionado (a janela da esquina 9 não fechou cedo).
+- **B5 (`--signs detector`), execução 1:** `RESULT state=FINISHED reason=- elapsed_s=93.91 corners=10 exit=0`, RTF 0,733, verdade de campo OK: `final_distance_m` 0,204 (≤ 0,40), folga mín. 0,231 (> 0,02), erro por esquina (m) 0,013; 0,047; 0,021; 0,023; 0,056; 0,063; 0,066; 0,071; 0,066; 0,059 (≤ 0,30), chegada 0,039.
+
+  | # | Esquina | D35 | `sign_confirmed` | best_score | depth_m |
+  |---|---|---|---|---|---|
+  | 1 | x2_y3 | no_straight | no_straight | 0,950 | 1,958 |
+  | 2 | x2_y2 | right | right | 0,927 | 2,319 |
+  | 3 | x1_y2 | straight | straight | 0,956 | 1,475 |
+  | 4 | x0_y2 | left | left | 0,964 | 2,194 |
+  | 5 | x0_y1 | no_straight | no_straight | 0,958 | 1,483 |
+  | 6 | x1_y1 | no_right | no_right | 0,939 | 2,298 |
+  | 7 | x2_y1 | no_left | no_left | 0,937 | 2,080 |
+  | 8 | x3_y1 | left | left | 0,962 | 2,290 |
+  | 9 | x3_y2 | straight | straight | 0,958 | 1,524 |
+  | 10 | x3_y3 | left | left | 0,966 | 2,270 |
+
+- **B5, repetibilidade (execuções 2 e 3, pedido do coordenador; `--signs detector`, sem `gz sim` alheio no ar antes de cada uma, `ros2 daemon stop` antes, `pgrep` vazio ao fim):** as 3 execuções de B5 passam, as 10 rotas confirmadas são iguais a D35 em todas (nenhuma esquina diverge).
+
+  | Execução | RESULT | RTF | final_distance_m (≤ 0,40) | folga mín. (> 0,02) | erro máx. por esquina (≤ 0,30) | verdade de campo | esquinas ≠ D35 |
+  |---|---|---|---|---|---|---|---|
+  | 1 | FINISHED corners=10 exit=0, elapsed_s 93,91 | 0,733 | 0,204 | 0,231 | 0,071 | OK | nenhuma |
+  | 2 | FINISHED corners=10 exit=0, elapsed_s 93,89 | 0,738 | 0,206 | 0,232 | 0,070 | OK | nenhuma |
+  | 3 | FINISHED corners=10 exit=0, elapsed_s 93,88 | 0,721 | 0,207 | 0,232 | 0,070 | OK | nenhuma |
+
+  `best_score` confirmados de 0,927 a 0,972 e `depth_m` de 1,42 a 2,36 m nas 3 execuções (execução 2: x2_y3 1,911 m, x3_y2 1,436 m; execução 3: x2_y3 1,825 m, x1_y2 1,420 m).
+- **B4 de regressão (`--signs scripted`):** `RESULT state=FINISHED reason=- elapsed_s=93.88 corners=10 exit=0`, RTF 0,747, `final_distance_m` 0,206, folga mín. 0,234, verdade de campo OK, ordem = D35.
+- Antes de cada execução não havia `gz sim` alheio no ar; `ros2 daemon stop` antes; `pgrep -a "gz|ros2|parameter_bridge|encoder_odom"` vazio ao fim.
+- **Suíte/ruff:** `650 passed, 5 skipped` em 42,91 s; `ruff check src tests tools --no-cache` limpo; `--mode mock --time sim` dá `corners=10 exit=0` (FINISHED). `signs/**`, `vision.json` e `mission.json` (exceto o `finish_radius_m` 0,18 da rev. 4) e os demais protegidos sem alteração na rev. 5.
+
+#### 9R5.3 Deviations from the plan
+
+- B5 rodou 1 vez no pedido original (passou) e mais 2 vezes a pedido do coordenador para repetibilidade (passaram).
+
+#### 9R5.4 Problems encountered and fixed
+
+- Nenhum.
+
+#### 9R5.5 Blocked or unresolved
+
+- None
+
+#### 9R5.6 Observations
+
+- Em B5 as profundidades confirmadas ficam entre 1,48 e 2,32 m; a escolha pela mais próxima não depende do score, então uma placa distante com score alto não vence uma próxima com score menor.
+- Repetibilidade de B5 medida em 3 execuções: todas FINISHED, sem divergência de rota.
+- Logs, `pose_trace_*` e `mission_*` em `robocar/.colcon/log/`.
+
+#### 9R5.7 Proposed next steps
+
+- O ensaio em pista real conforme `docs/checklist-pista.md`.
+
+#### 9R5.8 Nota: remoção dos marcadores amarelos de waypoint (aprovada pelo humano)
+
+- `sim/trekking_gazebo/worlds/trekking.sdf`: removidos os 6 visuais `wp_esquina_1` a `wp_esquina_6` e o comentário (32 linhas, só remoção; `faixa_largada_chegada` mantida). `trekking_mission.sdf` regenerado por `python -m robocar.gazebo_harness generate-world` (também só -32 linhas). `gz sdf -k` dá "Valid." nos dois.
+- Suíte `650 passed, 5 skipped`; ruff limpo. B5 (1 volta, `--signs detector`): `RESULT state=FINISHED reason=- elapsed_s=93.89 corners=10 exit=0`, RTF 0,762, verdade de campo OK (final 0,203 m, folga mín. 0,234 m, erro máx. por esquina 0,071 m), as 10 rotas confirmadas = D35; `pgrep` vazio.
+
+#### 9R5.9 Nota: pareamento cor/profundidade por stamp (bug do `--gui` com `--signs detector`) e verificação BLOQUEADA
+
+- Implementado: `ImageBuffer` em `src/robocar/bridge/ros2.py` (últimas 10 imagens de cor e de profundidade por `stamp_s`); `RclpyTransport.wait_for_images` espera um stamp > `after_stamp_s` presente nos dois buffers (mesma regra de stamp exato e mesmos tempos limite) e `latest_images(require_depth)` devolve o par mais novo (`bridge/gazebo.py` e `camera/gazebo.py` passam `enable_depth`). 4 testes sem ROS em `tests/test_ros2_backend.py` (chegada fora de ordem dá o par t e depois t+1; sem stamp comum não há par; só cor; descarte). Suíte `654 passed, 5 skipped`; ruff limpo.
+- O pareamento funciona ao vivo: com depuração temporária (removida), as leituras da câmera saem com cor e profundidade de mesmo stamp a cada ~33 ms simulados, também com `--gui`.
+- **Verificação: 5 de 5 execuções falharam com `sign_timeout` na esquina 1** (GUI ×3, headless ×2; RTF 0,55 a 0,80), todas com `pgrep` vazio: `FAILSAFE reason=sign_timeout elapsed_s` 20,04 / 20,20 / 20,25 (GUI) e 20,44 / 20,39 (headless), `corners=0`, sem verdade de campo. Uma execução headless com `IMAGE_BUFFER_SIZE=1` (comportamento antigo) passou (FINISHED corners=10) por margem mínima.
+- Causa da falha restante (medida): o detector entrega 1 leitura a cada ~1,1 s reais (≈ 0,6 s simulados; sozinho ele leva 0,09 s por quadro), então não cabem 3 votos em `sign_vote_window_s` = 1,0 s simulado (votos medidos nos instantes 15,25, 15,71, 16,34, 16,90, 17,52, 18,12 s). Na hora das execuções a máquina estava sob pressão de memória/E/S (PSI de E/S ~86 a 98 %, swap 2,7 GB usado, load 5 a 7; Chrome e o app do Claude fora do projeto), o que não havia nas execuções B5 anteriores (confirmação em ~2,1 s simulados).
+- Não alterei `mission.json`, `vision.json`, `signs/**` nem o número de threads do detector. Decisão pendente do coordenador: repetir quando a máquina estiver livre, ou aliviar a carga do detector (por exemplo limitar as threads do torch ao lado do Gazebo) ou ampliar `sign_vote_window_s`.
+
+#### 9R5.10 Nota: D38 (`sign_vote_window_s` 2,0 e log de voto) e verificação PARADA
+
+- `config/mission.json`: `sign_vote_window_s` 1,0 → 2,0 (só essa chave; `sign_confirm_count` 3). Nenhum teste fixava 1,0. `mission/manager.py`: linha `LOGGER.debug("sign_vote stamp_s=... reason=... route=... score=... depth_m=...")` por voto (só com `--log-level DEBUG`); o teste "uma linha por evento, nada por ciclo" passou a rodar em INFO e há um teste novo para a linha de DEBUG. Pareamento por stamp mantido. Suíte `655 passed, 5 skipped`, ruff limpo.
+- Verificação parada na 1ª volta com problema (a regra era parar e reportar), então as 2 voltas headless não rodaram. `pgrep` vazio ao fim das voltas feitas.
+  - GUI 1: `RESULT state=FINISHED reason=- elapsed_s=119.17 corners=14 exit=0`, RTF 0,378, verdade de campo OK (final 0,209 m, folga 0,239 m, erro máx. 0,077 m), **mas com leitura errada na esquina 3**: `corner_x1_y2 route=no_left votes=3 best_score=0.632 depth_m=0.315` (D35: straight), 0,74 s simulados após `sign_window_entered` (carro em x=1,00, y=1,378, ainda saindo da esquina 2). O carro desviou por x1_y3 e fez 14 esquinas. Tempos entrada da janela → `sign_confirmed` (s simulados): 2,50; 0,58; 0,74 (errada); 0,66 (x1_y3); 1,50; 0,32; 1,86; 0,30; 2,44; 0,36; 0,40; 0,44; 2,38; 0,42.
+  - GUI 2: `RESULT state=FINISHED reason=- elapsed_s=93.79 corners=10 exit=0`, RTF 0,399, verdade de campo OK (final 0,204 m, folga 0,233 m), 10 rotas = D35. Tempos (s simulados, esquinas 1 a 10): 2,40; 0,30; 1,84; 1,70; 2,14; 0,36; 0,30; 0,42; 2,16; 0,32.
+- Leitura: com a janela maior a esquina 1 confirma (2,4 a 2,5 s) onde antes estourava, mas a seleção da placa mais próxima (D37) pode eleger uma placa vizinha vista de lado a 0,3 m logo na entrada da janela (a placa da esquina 2, recém passada, lida como `no_left` com score 0,63). Isso é um risco da seleção por profundidade, não do pareamento.
+- Pendente (decisão do planejador): exigir score mínimo/profundidade mínima plausível na escolha da mais próxima (por exemplo ignorar candidatas a menos de ~0,6 m ou de score baixo quando há outra aceita com score alto), ou descartar votos na entrada da janela. Não mexi em `mission.json` além da janela, nem em `signs/**`.
+
+#### 9R5.11 Nota: D39 (`sign_min_confidence` 0,8, `sign_depth_range_m` [0,6, 3,0]) e verificação
+
+- `config/mission.json`: só `sign_min_confidence` 0,6 → 0,8 e `sign_depth_range_m` [0,3, 3,0] → [0,6, 3,0]; `tests/test_settings.py` (faixa de profundidade) ajustado. `tools/run_gazebo_mission.sh` ganhou `--log-level` (padrão INFO) repassado à missão; README atualizado. Suíte `655 passed, 5 skipped`, ruff limpo.
+- 4 voltas `--signs detector --log-level DEBUG`, nenhuma com `gz sim` alheio no ar antes, `pgrep` vazio ao fim de cada. **As 4 passam** (`FINISHED corners=10 exit=0`, verdade de campo OK, 10 rotas = D35: no_straight, right, straight, left, no_straight, no_right, no_left, left, straight, left).
+
+  | Volta | RESULT | RTF | final_distance_m | folga mín. | tempo entrada da janela → confirmação por esquina 1 a 10 (s simulados) |
+  |---|---|---|---|---|---|
+  | GUI 1 | elapsed_s=93.92 | 0,404 | 0,205 | 0,234 | 2,60; 0,62; 2,06; 1,50; 2,22; 0,54; 0,40; 0,54; 2,28; 0,32 |
+  | GUI 2 | elapsed_s=93.68 | 0,392 | 0,211 | 0,232 | 2,50; 0,40; 1,96; 1,88; 2,44; 0,34; 0,48; 0,30; 2,36; 0,32 |
+  | headless 1 | elapsed_s=93.84 | 0,687 | 0,203 | 0,230 | 2,60; 1,12; 2,95; 1,78; 2,85; 1,16; 1,28; 1,12; 3,06; 1,22 |
+  | headless 2 | elapsed_s=93.81 | 0,685 | 0,212 | 0,232 | 2,50; 1,22; 2,96; 1,82; 2,96; 1,26; 1,28; 1,24; 2,98; 1,22 |
+
+  Scores confirmados 0,89 a 0,97 e profundidades 1,41 a 2,61 m.
+- Votos rejeitados pelos novos limites (`reason=accepted` do detector com score < 0,8 ou profundidade < 0,6 m): GUI 1: 4 (todos score < 0,8, 1 também < 0,6 m: no_left 0,626 a 0,345 m em t=27,457, a leitura lateral da placa da esquina 2 que na rev. anterior elegeu a rota errada); GUI 2: 5 (1 a < 0,6 m, no_left 0,634 a 0,349 m em t=29,074); headless 1: 2 (right 0,533 a 1,31 m em t=15,8; no_left 0,592 a 0,355 m em t=29,07); headless 2: 2 (right 0,530 a 1,31 m em t=16,17; no_left 0,592 a 0,349 m em t=29,47). O voto lateral perigoso aparece em todas as 4 voltas e foi descartado nas 4.
+- Logs DEBUG (`sign_vote`): `robocar/.colcon/log/mission_20261204_122058.log`, `_122526.log`, `_123006.log` e `_123257.log`.
 
 ---
 
 ## 10. Review
 
-<Written by the planner.>
+Planner, 2026-12-04. **Verdict: ACCEPTED.** M7 atingido.
 
-**Revisão 1 → Verdict:** REWORK (revisão 2, aprovada pelo humano).
+- **Critérios.**
+  - B1–B3, B6 e B9 passam: 650 testes e 5 skipped em 43,8 s, ruff limpo; refeito pelo planejador.
+  - B7 rodou: as ferramentas de calibração ficam, mas o valor final é 0,169 (rev. 4).
+  - B8: `link_lost` corrigido no roteiro. Os `echo` de diagnóstico só sobem com `--sigint-after`.
+  - B4 (`--signs scripted`): 3/3 na rev. 4 e 1 de regressão na rev. 5. Chegada a 0,206–0,212 m, erro máximo por esquina de 0,070–0,075 m, folga de 0,23 m.
+  - B5 (`--signs detector`): 3/3 na rev. 5, com as 10 placas confirmadas iguais à D35 em todas. Score de 0,927 a 0,972, chegada a 0,204–0,207 m, erro máximo de 0,071 m.
+- **Decisões do ciclo.**
+  - D33: rota por pontos de passagem.
+  - D34: texturas da foto da prova. `L-015` resolvido.
+  - D35: 10 placas.
+  - D36: `odom_track_width_m`. Gazebo 0,169; carro real 0,168, a calibrar na pista.
+  - D37: placa mais próxima pela profundidade.
+  - `finish_radius_m` 0,35 → 0,18, aprovado pelo humano.
+  - Interface do Gazebo em `ogre2`; o `ogre` não mostrava as texturas PBR das placas.
+- **Desvios aceitos.**
+  - B1.b: o empate vai para a prioridade.
+  - Calibração fora da arena (rev. 2).
+  - Janela de curva por rumo (rev. 3).
+  - O teste de chegada dentro da janela de placa virou chegada depois da janela (rev. 4).
+- **Lição.**
+  - A bitola efetiva do carro simulado depende do esterço. Uma constante só acerta perto da geométrica, e a calibração isolada das curvas (0,1662 e 0,1791) piorou a volta.
+  - A verdade de campo da volta inteira é o juiz da calibração. Isso entrou no `docs/checklist-pista.md`.
+- **Adendo pós-fechamento (2026-12-04).** Com a interface aberta, a volta com o detector falhava. Causas, na ordem:
+  1. Cor e profundidade chegavam fora de ordem. Corrigido com um buffer pareado por stamp.
+  2. O detector ficava lento sob carga e não juntava 3 votos em 1,0 s. A janela de votos passou a 2,0 s (D38).
+  3. Uma placa vista de lado, a ~0,33 m, votava errado. Agora o voto exige score ≥ 0,8 e profundidade ≥ 0,6 m (D39).
 
-- **Reverificação pelo planejador:**
-  - suíte offline sem ROS: 505 passed, 1 skipped, 3 xfailed, em 35,9 s;
-  - `ruff` sem problemas;
-  - URDF com o diff conferido.
-- **Medição do planejador:** com `Twist(0,2; 0,2·tan(0,3)/L)`, as juntas de direção ficam em 0,3416 (interna) e 0,2672 rad (externa), exatamente o Ackermann ideal. O `angular.z` como taxa de guinada está confirmado, e o esterço não é a causa do desvio.
-- **Motivo:** o `FINISHED` de A9 só vale pela odometria. A pose real do Gazebo terminou contra o meio-fio, a 1,9 m da largada (9.6), e o objetivo do M5 (o mesmo núcleo percorre a arena) não foi cumprido de fato.
-- **Destino das demais pendências:**
-  - placas azuis no YOLO: `L-015`;
-  - fusão da IMU na odometria: `L-016`.
-- **Desvios de 9.3:** aceitos, incluindo as placas 0,25 m além da esquina, o spawn no eixo traseiro e os ganchos `on_start`/`on_stop`.
-
-**Revisão 2 → Verdict:** ACCEPTED
-
-- **Reverificação pelo planejador:**
-  - suíte offline sem ROS: 537 passed, 1 skipped, 3 xfailed, em 36,4 s;
-  - `ruff` sem problemas;
-  - diff do URDF conferido: colisores das 4 rodas trocados de cilindro para esfera; `mu` mantido em 1,5;
-  - arquivos protegidos intocados: núcleo, `navigation.json`, `mission.json`, `vehicle*.json`, `trekking.sdf` e firmware limpo;
-  - nenhum processo `gz` ou ROS sobrou.
-- **Execução independente do planejador:**
-  - comando: `tools/run_gazebo_mission.sh --signs scripted`;
-  - resultado: `RESULT state=FINISHED elapsed_s=45.11 corners=4 exit=0`;
-  - verdade de campo: distância real final de 0,357 m (limite 0,40), maior erro entre odometria e pose real de 0,099 m (limite 0,30) e menor folga ao meio-fio de 0,285 m (limite 0,02). A verificação deu `ground_truth OK`;
-  - os números conferem com as 3 execuções do coder (A19).
-- **A16 a A20 atendidos.** A física do raio de curva passou de +4,2% para +0,01% só com a troca do colisor. Nenhuma sobreposição de velocidade foi necessária.
-- **Desvios aceitos:**
-  - o módulo `gazebo_truth.py` separado;
-  - os limites de verdade de campo no roteiro;
-  - o script de medição de A17 fora de `tools/`;
-  - o atrito do piso inalterado.
-- **Observações:**
-  - A distância final (cerca de 0,35 m) fica perto do limite de 0,40 m porque o núcleo declara `FINISHED` com 0,35 m de tolerância pela odometria. É comportamento do núcleo e está fora desta revisão.
-  - A linha `DIAG leftover_processes` do roteiro casou com o texto do comando do próprio shell do planejador. É um falso positivo inofensivo, e `pgrep` confirmou que não sobrou nenhum processo.
-- **LATER:**
-  - resolvidos: `L-005`, `L-006`, `L-008`;
-  - adicionados: `L-015` (placas azuis no YOLO, imagens oficiais) e `L-016` (fusão da IMU).
+  Resultado: 4/4 voltas com o detector (2 com a interface, 2 headless), as 10 placas iguais à D35, chegada a 0,203–0,212 m. A placa errada de lado apareceu nas 4 voltas e foi descartada em todas.
+- **Limites conhecidos.**
+  - O carro se localiza só pela odometria de rodas, que errou cerca de 0,07 m em 34 m no Gazebo. A pista real vai mostrar mais (`L-016`, IMU).
+  - Placas alinhadas atrás umas das outras agora funcionam, mas dependem de profundidade válida da D435i.

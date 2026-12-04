@@ -237,3 +237,21 @@ def test_free_running_backend_trips_the_watchdog_when_commands_stop_while_the_cl
     backend.send(DriveCommand(0.4, 0.0))
     clock.now_s += WATCHDOG_ABOVE_S
     assert StatusFlags.WATCHDOG_TRIPPED in backend.read_status().flags
+
+
+def test_mock_wheel_difference_follows_the_effective_track_so_the_odometry_keeps_the_yaw(bridge, vehicle, clock):
+    import dataclasses
+
+    from robocar.odometry import Pose, WheelOdometry
+
+    calibrated = dataclasses.replace(vehicle, odom_track_width_m=vehicle.track_width_rear_m * 0.90)
+    backend = FreeRunningMockEsp32Backend(bridge, calibrated, clock)
+    odometry = WheelOdometry(calibrated, Pose(0.0, 0.0, 0.0))
+    speed_m_s, steer_rad, steps = 0.3, 0.3, 100
+    odometry.update_from_status(backend.read_status())
+    for _ in range(steps):
+        backend.send(DriveCommand(speed_m_s, steer_rad))
+        clock.now_s += STEP_S
+        pose = odometry.update_from_status(backend.read_status())
+    expected_yaw = speed_m_s * math.tan(steer_rad) / calibrated.wheelbase_m * steps * STEP_S
+    assert pose.yaw_rad == pytest.approx(expected_yaw, rel=0.03)

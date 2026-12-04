@@ -25,7 +25,8 @@ from robocar.traffic_light import StartLightState, StartPhase
 CONTROL_PERIOD_S = 0.02
 MAX_SIM_TIME_S = 60.0
 SIGN_BOX_PX = (400.0, 100.0, 500.0, 200.0)
-FIRST_CORNER_XY = (-1.0, 4.0)
+FIRST_CORNER_XY = (1.0, 4.0)
+FAR_START_X_M = 5.0
 
 
 class RecordingBackend:
@@ -303,7 +304,10 @@ def window_entry_time_s(rig):
 
 
 def test_long_off_period_then_entering_window_does_not_trip_camera_stale(mock_rig_factory):
-    rig = mock_rig_factory()
+    navigation = load_navigation(CONFIG_DIR / "navigation.json")
+    far_start = dataclasses.replace(navigation, start_finish=dataclasses.replace(navigation.start_finish,
+                                                                                x_m=FAR_START_X_M))
+    rig = mock_rig_factory(far_start)
     rig.perception.green_at_s = 0.0
     rig.perception.silent_signs = True
     rig.manager.start(0.0)

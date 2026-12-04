@@ -27,7 +27,7 @@ class GazeboCamera:
         enable_depth = self._camera.enable_depth
         if not self._transport.wait_for_images(self._last_stamp_s, self._camera.frame_timeout_s, enable_depth):
             raise CameraTimeoutError(f"Nenhum quadro do Gazebo em {self._camera.frame_timeout_s} s")
-        color, depth = self._transport.latest_images()
+        color, depth = self._transport.latest_images(enable_depth)
         if color is None or color.stamp_s <= self._last_stamp_s:
             raise CameraTimeoutError("Nenhum quadro novo de cor")
         if enable_depth and (depth is None or depth.stamp_s != color.stamp_s):

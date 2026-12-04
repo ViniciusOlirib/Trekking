@@ -1,82 +1,67 @@
-# DEBRIEF.md: Cycle 5, integração Gazebo: arena com semáforo e placas e `--mode gazebo`
+# DEBRIEF.md: Cycle 7, rota por objetivo, 10 placas no Gazebo e placas da prova
 
 The explanation of the last closed cycle, written by the aide (under planner direction) for the human under `POLARIS.md` section 6.5 after the review is accepted. Rewritten at every close. Earlier debriefs are not kept: the history of all cycles is in `LOGS.md`. Natural language at the level of system logic: no code, and part names as they appear in `SYSTEM.md`.
 
 | | |
 |---|---|
-| Closed | 2026-12-03 |
-| Milestone | M5, completed (pending human confirmation) |
+| Closed | 2026-12-04 |
+| Milestone | M7, completed (pending human confirmation) |
 
 ## 1. TL;DR
 
-- `python -m robocar --mode gazebo` roda a mesma missão no Gazebo Harmonic, sem interface gráfica: espera o verde, lê as placas, faz 4 esquinas e para na largada.
-- O critério de aceite é a pose real do carro no simulador, não só a odometria. A revisão 1 passou pela odometria e bateu no meio-fio. A causa eram as rodas com colisão cilíndrica, corrigidas na revisão 2.
-- Agora o carro termina a 0,35 m da largada, com folga de 0,285 m do meio-fio, em 3 execuções seguidas.
-- **Limite:** o detector não lê as 3 placas azuis. Com o detector real, a missão para por tempo na primeira esquina.
-- **Decidir:** confirmar M5.
+- O carro vai até a largada por uma rota de pontos de passagem, e a placa de cada esquina escolhe a saída. Antes, a rota era uma lista fixa, e cada placa só mudava a esquina seguinte.
+- No Gazebo, o detector real lê as 6 placas da prova nas 10 esquinas. Três voltas completas com o detector terminam em `FINISHED`, com as 10 placas certas. Chegada a 0,204 a 0,207 m da largada (limite 0,40 m), erro máximo de 0,070 a 0,071 m por esquina (limite 0,30 m).
+- **Limites:** o carro real não foi testado (`L-004`). A bitola do carro real segue a geométrica (0,168 m) até ser calibrada na pista. As placas não foram medidas com a câmera do carro (`L-009`).
+- **Decidir:** confirmar M7.
 
 ## 2. What was built
 
-### URDF e câmera RGB-D
+### Rota por objetivo
 
-O modelo do carro usa a roda de 32,5 mm, a mesma da configuração. A câmera imita a D435i: 69° de campo, 640 × 480, cor a 30 Hz e profundidade a cerca de 24 Hz. A ponte leva as duas imagens para o ROS. A IMU continua no modelo, mas a missão não a usa.
+O navegador não segue mais uma lista fixa de esquinas. Ele conhece a grade de ruas e os pontos de passagem, definidos em `config/navigation.json`. Em cada esquina, a placa escolhe a saída: a placa obrigatória força a manobra, e a de proibição tira uma manobra. Entre as que sobram, o carro toma a saída de menor caminho até o próximo ponto de passagem, sem voltar e dentro da grade. Em caso de empate, vale a prioridade de `prohibition_priority`. A largada pode ficar no meio de uma rua: ela vira o alvo final quando a saída escolhida passa por ela.
 
-### Mundo derivado com semáforo e placas
+### Placas da prova
 
-O mundo da missão é gerado por script a partir de um roteiro, e o arquivo gerado fica versionado. Um teste confere que ele bate com o gerado. O `trekking.sdf` original não mudou.
+A foto oficial das placas (`robocar/assets/signs/placas_prova.png`) foi recortada em 6 placas. Elas são as texturas dos modelos de placa do Gazebo, e a interface com `ogre2` as mostra. A arena tem 10 esquinas com placa (D35), e o roteiro do modo `mock` e o do Gazebo usam as 10. O modelo do detector tem as 6 classes da prova, e lê também as placas azuis, que antes ficavam de fora.
 
-- **Semáforo:** três lâmpadas empilhadas. A missão acende uma por vez, na ordem vermelho, amarelo e verde.
-- **Placas:** seis placas, uma por tipo, nas esquinas. As texturas seguem o estilo das placas de trânsito brasileiras. Antes de entrar no mundo, cada textura passa por uma barreira: o detector precisa acertar a classe em três escalas. As três proibições passam. As três placas azuis não passam.
+### Placa mais próxima
 
-### Backend, câmera e transporte
+Quando duas placas aparecem na mesma imagem, uma atrás da outra, o detector descarta o quadro, porque duas rotas passam do limiar. A percepção da missão passou a escolher a placa mais próxima, pela profundidade mediana (D37). Sem profundidade válida, vence a maior caixa. Assim, a placa da esquina seguinte, que fica atrás, não divide os votos.
 
-- **Backend Gazebo:** tem a mesma interface do ESP32 simulado. Envia velocidade e esterço convertidos em velocidade linear e taxa de guinada, que é como o plugin Ackermann espera. Lê as juntas das rodas traseiras e as converte em ticks, que alimentam a mesma odometria do ESP32. Sem amostras recentes, declara perda de enlace.
-- **Câmera Gazebo:** entrega cor e profundidade do mesmo instante. Um quadro sem par de profundidade é descartado.
-- **Transporte ROS 2:** única parte que fala com o ROS. Fica atrás de uma interface, o que deixa os testes rodarem com transporte falso. No modo `gazebo`, o relógio da missão é o do simulador. Se o Gazebo para de responder, a missão falha por perda de enlace.
+### Bitola efetiva da odometria
 
-### Ambiente `.venv` e ROS
+A odometria de rodas calcula o rumo com uma bitola efetiva (`odom_track_width_m`, D36), que é a bitola medida pelo comportamento do carro. Ela vale 0,169 m no Gazebo e 0,168 m no carro real, até a calibração na pista. Só o rumo da odometria usa essa bitola. A cinemática, a física e a verdade de campo continuam com a bitola geométrica. Duas ferramentas fazem a calibração (`tools/calibrate_odom_track.py` e `.sh`): uma roda uma manobra no Gazebo, a outra mede as curvas da própria missão.
 
-Um único `.venv` serve a todos os modos. Com o ROS carregado, o `rclpy` vem do sistema, e numpy e torch vêm do `.venv`. `--check-config --mode gazebo` confere essa combinação. O `rclpy` só é importado quando o modo `gazebo` começa, então os 537 testes offline rodam sem ROS.
+### Chegada e interface
 
-### Roteiro e verdade de campo
-
-`tools/run_gazebo_mission.sh` compila `sim/`, valida o mundo e o URDF, sobe o Gazebo sem tela, roda a missão e grava a pose real do carro. Ao fim, encerra todos os processos do grupo e imprime uma linha `RESULT`.
-
-A verdade de campo compara a pose real com três limites: a distância final da largada (0,40 m), o erro entre odometria e pose real (0,30 m) e a folga do meio-fio (0,02 m). Se um limite falha, o código de saída é 5. Assim, a missão só passa se o carro realmente fizer o percurso.
-
-### Achado: rodas cilíndricas
-
-Com colisores cilíndricos, as rodas apoiavam nas duas bordas e a curva saía 4,2% mais aberta que a geometria pedia. O carro parou contra o meio-fio, a cerca de 1,9 m da largada. A odometria não viu o problema, porque lê as rodas traseiras, que giram na velocidade comandada, mesmo quando deslizam.
-
-Trocar só o colisor por esfera de mesmo raio levou o erro a 0,01%. Atrito, massa e esterço não mudaram. Por isso a verdade de campo entrou como critério: a odometria sozinha não basta.
-
-### Limites
-
-- **Placas azuis:** o detector lê as 3 proibições, mas não lê virar à esquerda, virar à direita nem seguir em frente. Essas placas precisam das imagens oficiais da prova ou de um retreino (`L-015`).
-- **IMU:** a odometria usa só as rodas traseiras. Nas curvas, o rumo estimado deriva e a missão depende da odometria. Fundir a IMU é o caminho para corrigir isso (`L-016`).
+A chegada agora exige 0,18 m da largada (`finish_radius_m`, aprovado pelo humano). O roteiro do Gazebo aceita `--gui`, com `--gui-engine ogre2` como padrão. Com o motor antigo, Ogre 1, a interface não mostra as placas.
 
 ## 3. What differs from the plan
 
-- **Placas:** ficam 0,25 m depois da esquina, e não antes. Antes da esquina, a placa saía do campo da câmera na distância de leitura.
-- **Largada:** o carro nasce com o eixo traseiro sobre a origem da odometria. Sem isso, a odometria ficava deslocada em 7,4 cm.
-- **Verdade de campo:** entrou no roteiro como critério. A revisão 1 não tinha esse critério, e a revisão 2 o adicionou.
-- **Ajuste na física:** só a colisão das rodas mudou. Velocidade de curva e navegação ficaram como estavam.
+- **Revisão 1:** parou no B4. A odometria errava o rumo nas curvas, e a chegada ficou a 0,49 a 0,50 m. Uma execução caiu em `link_lost` na largada.
+- **Revisão 2:** calibração da bitola efetiva (D36), aprovada pelo humano, e a causa do `link_lost`.
+- **Revisão 3:** calibrar a esterço fixo não bastou. As curvas isoladas davam 0,1662 m, e o esterço máximo, 0,1791 m. Os dois valores pioraram a volta. A calibração passou a usar o perfil de curvas da própria missão, e deu 0,169 m.
+- **Revisão 4:** chegada em 0,18 m, bitola 0,169 m e interface `ogre2`, aprovados pelo humano.
+- **Revisão 5:** o B5 com o detector parou por tempo na 9ª esquina. Nas esquinas 6 e 9, a placa da esquina seguinte ficava alinhada atrás da atual, e os votos se dividiam. A correção foi a placa mais próxima (D37).
 
-## 4. What is still open
+## 4. What we learned
 
-- **Placas azuis:** o detector não lê as 3 placas azuis, e `--signs detector` termina por tempo na primeira esquina (`L-015`).
-- **Rumo:** a odometria erra até 0,10 m em relação à pose real. A fusão com a IMU é o próximo passo (`L-016`).
-- **Distância final:** a missão declara `FINISHED` pela odometria a cerca de 0,34 m da largada. A pose real fica a 0,35 m, perto do limite de 0,40 m. Mudar isso mexe no núcleo da missão, fora deste ciclo.
-- **Tempo:** com os gravadores de diagnóstico, o tempo do Gazebo anda a cerca de 0,7 do tempo real. Sem eles, marca 1,0.
-- **Carro real:** segue sem teste. Depende do firmware (`L-004`) e dos três valores de `vehicle.json` (`L-012`).
+- **A bitola efetiva depende do esterço.** Uma constante calibrada numa curva isolada não fecha a volta. Só a volta inteira, com rumo e posição na chegada, diz se a calibração está certa. Isso foi para o `docs/checklist-pista.md`.
+- **Placas colineares dividem os votos.** A placa de trás tem score alto e confunde a escolha por score. A profundidade resolve.
+- **O Ogre 1 esconde as texturas PBR.** A textura está no modelo, mas a interface antiga não a desenha. Por isso as placas apareciam em branco.
+- **Interface gráfica e diagnóstico atrapalham a missão.** Uma interface aberta por um humano durante os testes carregou a máquina e causou `link_lost`. Os `ros2 topic echo` de diagnóstico também atrasavam o `/wheel_odom`. Agora eles só sobem com `--sigint-after`.
 
-## 5. Decisions
+## 5. What is still open
 
-- **D21. Texturas das placas.** Geradas por script, com barreira offline. Imagens oficiais substituem quando houver.
-- **D22. Critério do detector no Gazebo.** `scripted` é obrigatório. `detector` é medido e registrado, e a falha vira item do LATER.
-- **D23. Odometria no Gazebo.** Usa as juntas das rodas traseiras, como o ESP32. O `/odom` do plugin é só diagnóstico.
-- **D24. Relógio.** A missão segue o `/clock` do simulador, com guarda de tempo real.
-- **D25. `.venv` e ROS.** Um único `.venv`, com ROS carregado só no modo `gazebo`.
-- **D26. Mundo derivado.** Gerado por script, versionado, com teste de igualdade.
-- **D27. Emenda ao `PROJECT.md`.** `GazeboBackend` usa `/cmd_vel`, `/joint_states` e `/clock`. A malha fechada usa a odometria de rodas.
-- **Revisão 2.** Critério de verdade de campo (A16 a A19), com esferas nas rodas.
+- **Carro real:** segue sem teste. O firmware não implementa o contrato (`L-004`). A bitola efetiva do carro real (0,168 m) precisa de calibração na pista (ver `LATER.md`).
+- **Câmera real:** a precisão das 6 placas e a escolha da placa mais próxima dependem da profundidade válida da D435i. Nada disso foi medido com o carro (`L-009`).
+- **Fusão da IMU:** a odometria usa só as rodas traseiras. No Gazebo ela errou cerca de 0,07 m em 34 m (`L-016`).
+
+## 6. Decisions
+
+- **D33. Rota por objetivo.** O carro vai à largada pelos pontos de passagem, e a placa escolhe a saída de cada esquina.
+- **D34. Texturas da prova.** As 6 placas da foto oficial viram texturas do Gazebo. `L-015` resolvido.
+- **D35. 10 placas.** A rota de teste tem 10 esquinas com placa, no mock e no Gazebo.
+- **D36. Bitola efetiva da odometria.** 0,169 m no Gazebo, só no rumo da odometria. No carro real, 0,168 m até a calibração.
+- **D37. Placa mais próxima.** Entre as placas aceitas na mesma imagem, a percepção usa a de menor profundidade.
+- **Aprovados pelo humano:** `finish_radius_m` de 0,35 para 0,18, e a interface do Gazebo com `ogre2`.

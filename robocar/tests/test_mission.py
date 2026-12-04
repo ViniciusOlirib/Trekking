@@ -31,7 +31,14 @@ SIGN_BOX_PX = (400.0, 100.0, 500.0, 200.0)
 SIGN_DEPTH_M = 1.5
 STOP_COMMAND = DriveCommand(0.0, 0.0)
 MAX_SIM_TIME_S = 120.0
-ROUTE_AT_TARGET_XY = {(-1.0, 4.0): Route.LEFT, (-1.0, 1.1): Route.LEFT, (1.0, 1.1): Route.LEFT, (1.0, 4.0): Route.RIGHT}
+FIRST_CORNER_NAME = "corner_x2_y3"
+FIRST_CORNER_XY = (1.0, 4.0)
+ROUTE_AT_TARGET_XY = {
+    (1.0, 4.0): Route.NO_STRAIGHT, (1.0, 1.1): Route.RIGHT, (-1.0, 1.1): Route.STRAIGHT, (-6.0, 1.1): Route.LEFT,
+    (-6.0, -1.1): Route.NO_STRAIGHT, (-1.0, -1.1): Route.NO_RIGHT, (1.0, -1.1): Route.NO_LEFT,
+    (6.0, -1.1): Route.LEFT, (6.0, 1.1): Route.STRAIGHT, (6.0, 4.0): Route.LEFT,
+}
+LEFT_EXIT_XY = (1.0, 1.1)
 
 
 class SimClock:
@@ -184,10 +191,10 @@ def test_perception_runs_exactly_every_fifth_tick(rig):
 
 
 def test_green_starts_the_navigator_and_drives_in_the_same_tick(rig):
-    rig.run_until(lambda: rig.manager.state is MissionState.NAVIGATE_TO_WAYPOINT)
+    rig.run_until(lambda: rig.manager.state is not MissionState.WAIT_TRAFFIC_LIGHT)
     assert rig.navigator.state is NavState.DRIVING
     assert rig.history[-1].result.command.speed_m_s > 0
-    assert reasons(rig.manager) == ["mission_started", "green_confirmed"]
+    assert reasons(rig.manager) == ["mission_started", "green_confirmed", "sign_window_entered"]
 
 
 def test_starting_on_the_finish_line_before_enough_corners_does_not_finish(rig):
@@ -213,15 +220,14 @@ def test_window_opens_and_closes_without_a_sign_and_the_car_waits_at_the_corner(
 
 
 def test_a_confirmed_sign_is_applied_once_per_corner_and_the_window_rearms_after_the_corner(rig):
-    first_corner = rig.navigator.config.waypoints[0]
     readings = iter([Route.LEFT] * 3)
     rig.perception.sign_for = lambda now_s: next(readings, Route.RIGHT)
     rig.run_until(lambda: rig.manager.corners_passed == 1)
     assert rig.set_sign.calls == [Route.LEFT]
     confirmed = [dict(event.fields) for event in rig.manager.events if event.kind is EventKind.SIGN_CONFIRMED]
-    assert [item["corner"] for item in confirmed] == [first_corner.name]
+    assert [item["corner"] for item in confirmed] == [FIRST_CORNER_NAME]
     assert confirmed[0]["route"] == "left" and confirmed[0]["votes"] == 3 and confirmed[0]["depth_m"] == SIGN_DEPTH_M
-    assert (confirmed[0]["next_x_m"], confirmed[0]["next_y_m"]) == (-1.0, 1.1)
+    assert (confirmed[0]["next_x_m"], confirmed[0]["next_y_m"]) == LEFT_EXIT_XY
     ticks_after_latch = len(rig.history)
     rig.run_until(lambda: rig.manager.state is MissionState.DETECT_CORNER_SIGN)
     assert rig.manager.corners_passed == 1
@@ -245,16 +251,17 @@ def test_a_sign_confirmed_while_waiting_at_the_corner_lets_the_car_continue(rig)
     assert rig.history[-1].result.command == STOP_COMMAND
     rig.run_until(lambda: rig.manager.corners_passed == 1)
     assert rig.history[-1].result.command.speed_m_s > 0
-    assert (rig.navigator.target.x_m, rig.navigator.target.y_m) == (-1.0, 1.1)
+    assert (rig.navigator.target.x_m, rig.navigator.target.y_m) == LEFT_EXIT_XY
 
 
-def test_finish_is_detected_inside_the_sign_window(bridge, vehicle):
-    rig = build_rig(bridge, vehicle, mission_changes={"sign_window_max_m": 3.0})
+def test_finish_is_detected_after_the_sign_window_closes(bridge, vehicle):
+    # `finish_radius_m` (0,18) não passa de `sign_window_min_m`: a chegada é reconhecida já fora da janela de placa.
+    rig = build_rig(bridge, vehicle)
     rig.manager.start(0.0)
     rig.perception.sign_for = sign_by_target(rig)
     rig.run_until(lambda: rig.manager.state is MissionState.FINISHED)
     finish = transitions(rig.manager)[-1]
-    assert finish["reason"] == "finish_reached" and finish["from"] == "DETECT_CORNER_SIGN"
+    assert finish["reason"] == "finish_reached" and finish["from"] == "NAVIGATE_TO_WAYPOINT"
     assert rig.manager.corners_passed >= rig.mission.min_corners_before_finish
 
 
@@ -286,7 +293,7 @@ class ScriptedEncoderBackend:
 
 
 def test_reaching_the_corner_inside_the_window_goes_straight_to_corner_wait_sign(vehicle):
-    mission = load_mission(CONFIG_DIR / "mission.json")
+    mission = dataclasses.replace(load_mission(CONFIG_DIR / "mission.json"), sign_window_max_m=2.0)
     navigation = load_navigation(CONFIG_DIR / "navigation.json")
     backend = ScriptedEncoderBackend(vehicle)
     start = navigation.start_finish
@@ -296,8 +303,7 @@ def test_reaching_the_corner_inside_the_window_goes_straight_to_corner_wait_sign
     manager.start(0.0)
     manager.tick(0.0)
     assert manager.state is MissionState.NAVIGATE_TO_WAYPOINT
-    corner = navigation.waypoints[0]
-    backend.advance_straight_m(start.x_m - corner.x_m - 1.0)
+    backend.advance_straight_m(start.x_m - FIRST_CORNER_XY[0] - 1.0)
     manager.tick(0.02)
     assert manager.state is MissionState.DETECT_CORNER_SIGN
     backend.advance_straight_m(1.0 - navigation.corner_turn_radius_m + 0.03)
@@ -321,12 +327,24 @@ def test_events_carry_the_documented_fields_in_order(rig):
 def test_the_log_has_one_line_per_event_and_nothing_per_cycle(rig, caplog):
     rig.perception.sign_for = sign_by_target(rig)
     events_before = len(rig.manager.events)
-    with caplog.at_level(logging.DEBUG, logger="robocar.mission"):
+    with caplog.at_level(logging.INFO, logger="robocar.mission"):
         rig.run_until(lambda: rig.manager.corners_passed == 1)
     records = [record for record in caplog.records if record.name == "robocar.mission"]
     assert len(records) == len(rig.manager.events) - events_before
     assert all(record.getMessage().startswith("event=") for record in records)
     assert "state=DETECT_CORNER_SIGN" in " ".join(record.getMessage() for record in records)
+
+
+def test_debug_log_has_one_line_per_sign_vote_with_stamp_route_score_and_depth(rig, caplog):
+    rig.perception.sign_for = sign_by_target(rig)
+    with caplog.at_level(logging.DEBUG, logger="robocar.mission"):
+        rig.run_until(lambda: rig.manager.corners_passed == 1)
+    votes = [r.getMessage() for r in caplog.records if r.name == "robocar.mission" and r.levelno == logging.DEBUG
+             and r.getMessage().startswith("sign_vote ")]
+    assert len(votes) >= rig.mission.sign_confirm_count
+    assert all("stamp_s=" in v and "route=" in v and "score=" in v and "depth_m=" in v for v in votes)
+    info = [r for r in caplog.records if r.name == "robocar.mission" and r.levelno >= logging.INFO]
+    assert all(r.getMessage().startswith("event=") for r in info)
 
 
 def test_the_real_configs_pass_the_compatibility_check_with_the_navigator_config(rig):

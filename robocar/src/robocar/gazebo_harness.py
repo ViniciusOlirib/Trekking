@@ -298,58 +298,16 @@ class TrafficLightSequencer:
 
 # ---------------------------------------------------------------- texturas
 
-BGR_TRAFFIC_BLUE = (175, 86, 0)
-BGR_WHITE = (255, 255, 255)
-BGR_BLACK = (0, 0, 0)
-BGR_RED = (30, 30, 200)
-CENTER_PX = SIGN_TEXTURE_PX // 2
-CIRCLE_RADIUS_PX = 120
-RED_RING_PX = 18
-ARROW_SHAFT_PX = 26
-ARROW_HEAD_PX = 44
-ARROW_STEM_PX = 70
-ARROW_TOP_PX = 62
-ARROW_BEND_PX = 20
-ARROW_REACH_PX = 70
-ARROW_SIDE = {Route.LEFT: -1, Route.NO_LEFT: -1, Route.RIGHT: 1, Route.NO_RIGHT: 1, Route.STRAIGHT: 0,
-              Route.NO_STRAIGHT: 0}
-
-
-def _arrow_polygons(side: int) -> list[np.ndarray]:
-    """Seta no estilo do CTB: haste vertical que vira para `side` (-1 esquerda, 1 direita) ou segue em frente (0)."""
-    half = ARROW_SHAFT_PX // 2
-    if side == 0:
-        shapes = [[(-half, ARROW_STEM_PX), (half, ARROW_STEM_PX), (half, -ARROW_TOP_PX + ARROW_HEAD_PX),
-                   (-half, -ARROW_TOP_PX + ARROW_HEAD_PX)],
-                  [(-ARROW_HEAD_PX, -ARROW_TOP_PX + ARROW_HEAD_PX), (ARROW_HEAD_PX, -ARROW_TOP_PX + ARROW_HEAD_PX),
-                   (0, -ARROW_TOP_PX - 12)]]
-    else:
-        bend_y = -ARROW_BEND_PX
-        tip_x = side * ARROW_REACH_PX
-        head_x = side * (ARROW_REACH_PX - ARROW_HEAD_PX)
-        shapes = [[(-half, ARROW_STEM_PX), (half, ARROW_STEM_PX), (half, bend_y + half), (-half, bend_y + half)],
-                  [(-half, bend_y - half), (head_x, bend_y - half), (head_x, bend_y + half), (-half, bend_y + half)],
-                  [(head_x, bend_y - ARROW_HEAD_PX), (tip_x + side * 12, bend_y), (head_x, bend_y + ARROW_HEAD_PX)]]
-    return [np.round(np.array([(CENTER_PX + x, CENTER_PX + y) for x, y in shape])).astype(np.int32)
-            for shape in shapes]
+SIGN_ASSETS_DIR = CONFIG_DIR.parent / "assets" / "signs"
 
 
 def make_sign_texture(route: Route) -> np.ndarray:
-    """Textura BGR `SIGN_TEXTURE_PX` quadrada da placa de regulamentação `route`, determinística."""
-    image = np.full((SIGN_TEXTURE_PX, SIGN_TEXTURE_PX, 3), 255, dtype=np.uint8)
-    center = (CENTER_PX, CENTER_PX)
-    prohibition = route.value.startswith("no_")
-    if prohibition:
-        cv2.circle(image, center, CIRCLE_RADIUS_PX, BGR_RED, -1, cv2.LINE_AA)
-        cv2.circle(image, center, CIRCLE_RADIUS_PX - RED_RING_PX, BGR_WHITE, -1, cv2.LINE_AA)
-    else:
-        cv2.circle(image, center, CIRCLE_RADIUS_PX, BGR_TRAFFIC_BLUE, -1, cv2.LINE_AA)
-    cv2.fillPoly(image, _arrow_polygons(ARROW_SIDE[route]), BGR_BLACK if prohibition else BGR_WHITE, cv2.LINE_AA)
-    if prohibition:
-        offset = round((CIRCLE_RADIUS_PX - RED_RING_PX / 2) / math.sqrt(2))
-        cv2.line(image, (CENTER_PX - offset, CENTER_PX - offset), (CENTER_PX + offset, CENTER_PX + offset),
-                 BGR_RED, RED_RING_PX, cv2.LINE_AA)
-    return image
+    """Textura BGR `SIGN_TEXTURE_PX` quadrada da placa `route`: o recorte da foto das placas da prova, redimensionado."""
+    path = SIGN_ASSETS_DIR / f"{route.value}.png"
+    crop = cv2.imread(str(path))
+    if crop is None:
+        raise FileNotFoundError(f"recorte da placa {route.value} ausente ou ilegível: {path}")
+    return cv2.resize(crop, (SIGN_TEXTURE_PX, SIGN_TEXTURE_PX), interpolation=cv2.INTER_CUBIC)
 
 
 def make_sign_textures(out_dir: Path) -> None:

@@ -1,9 +1,12 @@
-"""Navegador por esquinas da Mini-Cidade: guia o carro de esquina em esquina pela pose da odometria.
+"""Navegador por objetivo da Mini-Cidade: guia o carro de esquina em esquina pela pose da odometria.
 
 Sem estimativa própria de posição e sem I/O: recebe a `Pose`, devolve um `DriveCommand` físico.
-Convenção de sinais em `robocar.kinematics`; geometria da arena, rota e ganhos em `config/navigation.json`.
-O guiamento é Stanley sobre o segmento entre a esquina anterior e a atual, mais correção de rumo.
+Convenção de sinais em `robocar.kinematics`; geometria da arena, pontos de passagem e ganhos em
+`config/navigation.json`. A placa de cada esquina escolhe a saída que dá o caminho mais curto, sem retorno, até
+o próximo ponto de passagem. O guiamento é Stanley sobre o segmento entre a esquina anterior e a atual, mais
+correção de rumo.
 """
+import heapq
 import logging
 import math
 from dataclasses import dataclass
@@ -18,6 +21,17 @@ LOGGER = logging.getLogger(__name__)
 
 STOP_COMMAND = DriveCommand(0.0, 0.0)
 PROHIBITION_TO_MANEUVER = {Route.NO_STRAIGHT: Route.STRAIGHT, Route.NO_RIGHT: Route.RIGHT, Route.NO_LEFT: Route.LEFT}
+POSITION_TOLERANCE_M = 1e-6
+COST_TIE_TOLERANCE_M = 1e-6
+Heading = tuple[int, int]
+Node = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class _Exit:
+    corner: Corner
+    heading: Heading
+    is_goal: bool
 
 
 class NavState(Enum):
@@ -48,19 +62,26 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def _cardinal_direction(dx_m: float, dy_m: float) -> tuple[int, int]:
+def _cardinal_direction(dx_m: float, dy_m: float) -> Heading:
     if abs(dx_m) >= abs(dy_m):
         return (1 if dx_m >= 0 else -1, 0)
     return (0, 1 if dy_m >= 0 else -1)
 
 
-class CircuitNavigator:
-    """Percorre `config.waypoints` na ordem. Uma placa (`set_sign`) troca a esquina seguinte.
+def _maneuver_headings(arrival: Heading) -> dict[Route, Heading]:
+    return {Route.STRAIGHT: arrival, Route.LEFT: (-arrival[1], arrival[0]), Route.RIGHT: (arrival[1], -arrival[0])}
 
-    Fluxo: `start(pose)`, depois `update(pose)` a cada ciclo. Ao chegar a uma esquina com a placa já aplicada
-    (`set_sign`), o passo segue em `DRIVING` rumo à próxima, sem parar. Sem placa, o passo vem com
-    `CORNER_REACHED` e comando de parada, e se repete até `set_sign`. A última esquina planejada, sem `loop`,
-    termina em `FINISHED`.
+
+class CircuitNavigator:
+    """Leva o carro pelos pontos de passagem de `config.waypoints`, o último sendo a chegada.
+
+    Fluxo: `start(pose)`, depois `update(pose)` a cada ciclo. O primeiro alvo é o cruzamento à frente da largada
+    pelo rumo da pose. Em cada esquina, `set_sign` escolhe a saída: a placa obrigatória a força; a de proibição
+    elimina uma manobra, e fica a de menor caminho até o próximo ponto de passagem, sem retorno e dentro da grade
+    (empate: `prohibition_priority`). Ao chegar à esquina com a placa já aplicada, o passo segue em `DRIVING`
+    rumo à saída, sem parar. Sem placa, o passo vem com `CORNER_REACHED` e comando de parada, repetido até
+    `set_sign`. A chegada, se ficar no meio de uma rua, vira alvo final quando a saída escolhida passa por ela, e
+    termina em `FINISHED` com `goal_tolerance_m`.
     """
 
     def __init__(self, config: NavigationConfig, vehicle: VehicleConfig):
@@ -70,13 +91,18 @@ class CircuitNavigator:
         if config.corner_speed_m_s > config.cruise_speed_m_s:
             raise ValueError(f"corner_speed_m_s={config.corner_speed_m_s} excede "
                              f"cruise_speed_m_s={config.cruise_speed_m_s}")
+        if config.loop:
+            raise ValueError("loop=true não é suportado: a rota termina na chegada")
         self._config = config
         self._max_steer_rad = vehicle.max_steer_rad
         self._max_speed_m_s = min(config.cruise_speed_m_s, vehicle.max_speed_m_s)
+        self._check_waypoints_lie_on_streets()
         self._state = NavState.IDLE
-        self._route = list(config.waypoints)
-        self._index = 0
-        self._sign_applied = False
+        self._waypoint_index = 0
+        self._target = Corner("largada", config.start_finish.x_m, config.start_finish.y_m)
+        self._target_is_goal = False
+        self._arrival: Heading = (-1, 0)
+        self._pending_exit: _Exit | None = None
         self._segment_start_m = (config.start_finish.x_m, config.start_finish.y_m)
 
     @property
@@ -85,87 +111,87 @@ class CircuitNavigator:
 
     @property
     def target(self) -> Corner:
-        return self._route[self._index]
+        return self._target
 
     @property
     def config(self) -> NavigationConfig:
         return self._config
 
     def start(self, pose: Pose) -> None:
-        """Começa a rota pela primeira esquina, ancorando o primeiro segmento em `pose`."""
-        self._route = list(self._config.waypoints)
-        self._index = 0
-        self._sign_applied = False
+        """Começa pelo cruzamento à frente de `pose` no rumo cardinal do yaw, ancorando o primeiro segmento nela."""
+        heading = _cardinal_direction(math.cos(pose.yaw_rad), math.sin(pose.yaw_rad))
+        self._target = self._first_crossing_ahead(pose, heading)
+        self._arrival = heading
+        self._waypoint_index = 0
+        self._target_is_goal = self._is_goal(self._target, 0)
+        self._pending_exit = None
         self._segment_start_m = (pose.x_m, pose.y_m)
         self._state = NavState.DRIVING
-        LOGGER.info("Rota iniciada rumo a %s", self._route[0].name)
+        LOGGER.info("Rota iniciada rumo a %s", self._target.name)
 
     def stop(self) -> None:
         self._state = NavState.IDLE
 
     def set_sign(self, route: Route) -> Corner:
-        """Aplica a placa à esquina-alvo atual e devolve a esquina seguinte resolvida no grid.
+        """Aplica a placa à esquina-alvo atual e devolve a saída escolhida: a esquina seguinte, ou a chegada.
 
-        A saída sai da direção de chegada à esquina-alvo. Placas `NO_*` tentam as manobras na ordem de
-        `prohibition_priority`, sem a proibida. Levanta `RuntimeError` fora de `DRIVING` e
-        `CORNER_REACHED`, `RuntimeError` se a esquina-alvo já recebeu uma placa, e `NoValidExitError` se a
-        placa não deixar saída no grid.
+        A saída parte do rumo de chegada à esquina-alvo. Levanta `RuntimeError` fora de `DRIVING` e
+        `CORNER_REACHED`, se a esquina-alvo já recebeu uma placa ou se é a chegada, e `NoValidExitError` se a
+        placa não deixar saída na grade.
         """
         if self._state not in (NavState.DRIVING, NavState.CORNER_REACHED):
             raise RuntimeError(f"set_sign exige DRIVING ou CORNER_REACHED, estado atual: {self._state.name}")
-        corner = self._route[self._index]
-        if self._sign_applied:
+        corner = self._target
+        if self._pending_exit is not None:
             raise RuntimeError(f"placa já aplicada a {corner.name}")
-        arrival = _cardinal_direction(corner.x_m - self._segment_start_m[0], corner.y_m - self._segment_start_m[1])
-        exit_corner = self._resolve_exit(corner, arrival, route)
-        if self._index + 1 < len(self._route):
-            self._route[self._index + 1] = exit_corner
-        else:
-            self._route.append(exit_corner)
-        self._sign_applied = True
-        LOGGER.info("Placa %s em %s: próxima esquina %s (%.2f, %.2f)", route.value, corner.name,
-                    exit_corner.name, exit_corner.x_m, exit_corner.y_m)
-        return exit_corner
+        if self._target_is_goal:
+            raise RuntimeError(f"{corner.name} é a chegada e não recebe placa")
+        self._pending_exit = self._resolve_exit(corner, self._arrival, route)
+        return self._pending_exit.corner
 
     def update(self, pose: Pose) -> NavigationStep:
         """Um ciclo de navegação com a pose atual.
 
         Comando de parada em `IDLE`, `FINISHED` e em `CORNER_REACHED` (esquina sem placa, repetido até
         `set_sign`). Com a placa aplicada, chegar à esquina ou sair de `CORNER_REACHED` avança para a
-        esquina seguinte no mesmo ciclo e informa a esquina deixada em `passed_corner`.
+        saída no mesmo ciclo e informa a esquina deixada em `passed_corner`.
         """
         passed: Corner | None = None
         if self._state is NavState.CORNER_REACHED:
-            if not self._sign_applied:
+            if self._pending_exit is None:
                 return self._stopped_step(pose)
             passed = self._advance()
         if self._state in (NavState.IDLE, NavState.FINISHED):
             return self._stopped_step(pose)
-        target = self._route[self._index]
+        target = self._target
         distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
-        is_final = (not self._config.loop and self._index == len(self._route) - 1
-                    and target == self._config.waypoints[-1])
-        tolerance_m = self._config.goal_tolerance_m if is_final else self._config.corner_turn_radius_m
+        tolerance_m = self._config.goal_tolerance_m if self._target_is_goal else self._config.corner_turn_radius_m
         if distance_m <= tolerance_m:
-            if is_final or not self._sign_applied:
-                self._state = NavState.FINISHED if is_final else NavState.CORNER_REACHED
+            if self._target_is_goal or self._pending_exit is None:
+                self._state = NavState.FINISHED if self._target_is_goal else NavState.CORNER_REACHED
                 LOGGER.info("Esquina %s alcançada (%s)", target.name, self._state.name)
                 return NavigationStep(self._state, STOP_COMMAND, target, distance_m, passed)
             passed = self._advance()
-            target = self._route[self._index]
+            target = self._target
             distance_m = math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m)
         self._state = NavState.DRIVING
         return NavigationStep(self._state, self._guide(pose, target, distance_m), target, distance_m, passed)
 
     def _stopped_step(self, pose: Pose) -> NavigationStep:
-        target = self._route[self._index]
+        target = self._target
         return NavigationStep(self._state, STOP_COMMAND, target, math.hypot(target.x_m - pose.x_m, target.y_m - pose.y_m))
 
     def _advance(self) -> Corner:
-        reached = self._route[self._index]
+        reached = self._target
+        waypoints = self._config.waypoints
+        if self._waypoint_index < len(waypoints) - 1 and self._is_at(reached, waypoints[self._waypoint_index]):
+            self._waypoint_index += 1
+        exit_corner = self._pending_exit
         self._segment_start_m = (reached.x_m, reached.y_m)
-        self._index = (self._index + 1) % len(self._route)
-        self._sign_applied = False
+        self._target = exit_corner.corner
+        self._arrival = exit_corner.heading
+        self._target_is_goal = exit_corner.is_goal
+        self._pending_exit = None
         self._state = NavState.DRIVING
         LOGGER.info("Esquina %s deixada para trás", reached.name)
         return reached
@@ -190,22 +216,127 @@ class CircuitNavigator:
         return DriveCommand(_clamp(speed_m_s, 0.0, self._max_speed_m_s),
                             _clamp(steer_rad, -self._max_steer_rad, self._max_steer_rad))
 
-    def _resolve_exit(self, corner: Corner, arrival: tuple[int, int], route: Route) -> Corner:
-        forward = arrival
-        left = (-arrival[1], arrival[0])
-        right = (arrival[1], -arrival[0])
-        direction_of = {Route.STRAIGHT: forward, Route.LEFT: left, Route.RIGHT: right}
+    def _resolve_exit(self, corner: Corner, arrival: Heading, route: Route) -> _Exit:
+        headings = _maneuver_headings(arrival)
         if route in PROHIBITION_TO_MANEUVER:
             forbidden = PROHIBITION_TO_MANEUVER[route]
             maneuvers = [maneuver for maneuver in self._config.prohibition_priority if maneuver is not forbidden]
         else:
             maneuvers = [route]
-        streets_x, streets_y = self._config.street_x_m, self._config.street_y_m
-        index_x = min(range(len(streets_x)), key=lambda i: abs(streets_x[i] - corner.x_m))
-        index_y = min(range(len(streets_y)), key=lambda i: abs(streets_y[i] - corner.y_m))
+        objective_index = self._objective_index(corner)
+        objective = self._config.waypoints[objective_index]
+        node = self._node_of(corner)
+        costs_m: dict[Route, float] = {}
         for maneuver in maneuvers:
-            step_x, step_y = direction_of[maneuver]
-            next_x, next_y = index_x + step_x, index_y + step_y
-            if 0 <= next_x < len(streets_x) and 0 <= next_y < len(streets_y):
-                return Corner(f"corner_x{next_x}_y{next_y}", streets_x[next_x], streets_y[next_y])
-        raise NoValidExitError(f"Placa {route.value} em {corner.name} não deixa saída no grid")
+            next_node = (node[0] + headings[maneuver][0], node[1] + headings[maneuver][1])
+            if self._in_grid(next_node):
+                costs_m[maneuver] = self._cost_via_edge_m(node, headings[maneuver], objective)
+        if not costs_m:
+            raise NoValidExitError(f"Placa {route.value} em {corner.name} não deixa saída no grid")
+        chosen = None
+        for maneuver, cost_m in costs_m.items():
+            if chosen is None or cost_m < costs_m[chosen] - COST_TIE_TOLERANCE_M:
+                chosen = maneuver
+        heading = headings[chosen]
+        LOGGER.info("Placa %s em %s rumo a %s: custos %s, saída %s", route.value, corner.name, objective.name,
+                    {maneuver.value: round(cost_m, 3) for maneuver, cost_m in costs_m.items()}, chosen.value)
+        next_node = (node[0] + heading[0], node[1] + heading[1])
+        goal = self._config.waypoints[-1]
+        if objective_index == len(self._config.waypoints) - 1 and self._edge_distance_to_m(node, heading, goal) is not None:
+            return _Exit(goal, heading, True)
+        return _Exit(self._corner_at(next_node), heading, False)
+
+    def _cost_via_edge_m(self, node: Node, heading: Heading, objective: Corner) -> float:
+        to_objective_m = self._edge_distance_to_m(node, heading, objective)
+        if to_objective_m is not None:
+            return to_objective_m
+        next_node = (node[0] + heading[0], node[1] + heading[1])
+        return self._edge_length_m(node, next_node) + self._cost_to_go_m(next_node, heading, objective)
+
+    def _cost_to_go_m(self, node: Node, heading: Heading, objective: Corner) -> float:
+        """Menor caminho em m, sem retorno, de `node` chegando com `heading` até `objective`; infinito sem caminho."""
+        if self._is_at(self._corner_at(node), objective):
+            return 0.0
+        best_m = math.inf
+        settled: set[tuple[Node, Heading]] = set()
+        queue = [(0.0, node, heading)]
+        while queue:
+            cost_m, current, arrival = heapq.heappop(queue)
+            if cost_m >= best_m:
+                break
+            if (current, arrival) in settled:
+                continue
+            settled.add((current, arrival))
+            for exit_heading in _maneuver_headings(arrival).values():
+                to_objective_m = self._edge_distance_to_m(current, exit_heading, objective)
+                if to_objective_m is not None:
+                    best_m = min(best_m, cost_m + to_objective_m)
+                    continue
+                next_node = (current[0] + exit_heading[0], current[1] + exit_heading[1])
+                if self._in_grid(next_node):
+                    heapq.heappush(queue, (cost_m + self._edge_length_m(current, next_node), next_node, exit_heading))
+        return best_m
+
+    def _edge_distance_to_m(self, node: Node, heading: Heading, point: Corner) -> float | None:
+        """Distância em m de `node` até `point` se ele estiver na aresta que sai de `node` com `heading`."""
+        next_node = (node[0] + heading[0], node[1] + heading[1])
+        if not self._in_grid(next_node):
+            return None
+        origin, end = self._corner_at(node), self._corner_at(next_node)
+        length_m = self._edge_length_m(node, next_node)
+        along_m = ((point.x_m - origin.x_m) * (end.x_m - origin.x_m)
+                   + (point.y_m - origin.y_m) * (end.y_m - origin.y_m)) / length_m
+        across_m = ((point.x_m - origin.x_m) * (end.y_m - origin.y_m)
+                    - (point.y_m - origin.y_m) * (end.x_m - origin.x_m)) / length_m
+        if abs(across_m) > POSITION_TOLERANCE_M or not POSITION_TOLERANCE_M < along_m <= length_m + POSITION_TOLERANCE_M:
+            return None
+        return along_m
+
+    def _objective_index(self, corner: Corner) -> int:
+        """Ponto de passagem que a saída de `corner` persegue: o seguinte se a própria esquina é o atual."""
+        waypoints = self._config.waypoints
+        at_current = self._is_at(corner, waypoints[self._waypoint_index])
+        return self._waypoint_index + 1 if at_current and self._waypoint_index < len(waypoints) - 1 else self._waypoint_index
+
+    def _is_goal(self, corner: Corner, waypoint_index: int) -> bool:
+        waypoints = self._config.waypoints
+        return waypoint_index == len(waypoints) - 1 and self._is_at(corner, waypoints[-1])
+
+    def _first_crossing_ahead(self, pose: Pose, heading: Heading) -> Corner:
+        node = self._node_of(Corner("pose", pose.x_m, pose.y_m))
+        while self._in_grid(node):
+            corner = self._corner_at(node)
+            if (corner.x_m - pose.x_m) * heading[0] + (corner.y_m - pose.y_m) * heading[1] > POSITION_TOLERANCE_M:
+                return corner
+            node = (node[0] + heading[0], node[1] + heading[1])
+        raise ValueError(f"nenhum cruzamento à frente de ({pose.x_m:.2f}, {pose.y_m:.2f}) rumo a {heading}")
+
+    def _check_waypoints_lie_on_streets(self) -> None:
+        waypoints = self._config.waypoints
+        for index, waypoint in enumerate(waypoints):
+            on_x_street = any(abs(waypoint.x_m - x_m) <= POSITION_TOLERANCE_M for x_m in self._config.street_x_m)
+            on_y_street = any(abs(waypoint.y_m - y_m) <= POSITION_TOLERANCE_M for y_m in self._config.street_y_m)
+            crossing_required = index < len(waypoints) - 1
+            if not (on_x_street and on_y_street if crossing_required else on_x_street or on_y_street):
+                raise ValueError(f"ponto de passagem {waypoint.name} fora das ruas"
+                                 f"{' (só o último pode ficar no meio de uma rua)' if crossing_required else ''}")
+
+    def _node_of(self, corner: Corner) -> Node:
+        streets_x, streets_y = self._config.street_x_m, self._config.street_y_m
+        return (min(range(len(streets_x)), key=lambda i: abs(streets_x[i] - corner.x_m)),
+                min(range(len(streets_y)), key=lambda j: abs(streets_y[j] - corner.y_m)))
+
+    def _corner_at(self, node: Node) -> Corner:
+        i, j = node
+        return Corner(f"corner_x{i}_y{j}", self._config.street_x_m[i], self._config.street_y_m[j])
+
+    def _in_grid(self, node: Node) -> bool:
+        return 0 <= node[0] < len(self._config.street_x_m) and 0 <= node[1] < len(self._config.street_y_m)
+
+    def _edge_length_m(self, start: Node, end: Node) -> float:
+        first, second = self._corner_at(start), self._corner_at(end)
+        return math.hypot(second.x_m - first.x_m, second.y_m - first.y_m)
+
+    @staticmethod
+    def _is_at(corner: Corner, other: Corner) -> bool:
+        return math.hypot(corner.x_m - other.x_m, corner.y_m - other.y_m) <= POSITION_TOLERANCE_M

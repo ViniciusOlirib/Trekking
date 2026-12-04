@@ -2,9 +2,11 @@ import json
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from robocar.app import (
@@ -15,10 +17,14 @@ from robocar.app import (
     build_esp32_app,
     build_gazebo_app,
     build_mock_app,
+    build_ros2_app,
     check_config,
     run_app,
 )
+from robocar.bridge.backend import OdomSample
 from robocar.bridge.protocol import DriveMode, decode_command
+from robocar.bridge.ros2 import OdomReading, Ros2Backend
+from robocar.camera.source import CameraUnavailableError, Frame
 from robocar.mission import EventKind, FailsafeReason, MissionState
 from robocar.offline import ScenarioProcessor
 from robocar.settings import CONFIG_DIR, ConfigError, VisionConfig, load_vision
@@ -69,10 +75,10 @@ def events_of(app, kind):
     return [dict(event.fields) for event in app.manager.events if event.kind is kind]
 
 
-def test_the_default_scenario_finishes_the_four_corners_and_leaves_the_esp32_stopped(tmp_path, monkeypatch):
+def test_the_default_scenario_finishes_the_ten_corners_and_leaves_the_esp32_stopped(tmp_path, monkeypatch):
     app, summary, written = run(tmp_path, monkeypatch)
     assert summary.state is MissionState.FINISHED and summary.failsafe_reason is None
-    assert summary.exit_code == EXIT_FINISHED and summary.corners_passed == 4
+    assert summary.exit_code == EXIT_FINISHED and summary.corners_passed == 10
     assert summary.esp32_mode == "STOP_ESTOP" and 30 < summary.elapsed_s < 120
     assert not app.perception.alive
     assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
@@ -84,19 +90,16 @@ def test_two_simulated_runs_produce_the_same_event_log(tmp_path, monkeypatch):
     assert first.manager.events == second.manager.events
 
 
-def test_a_prohibition_sign_takes_the_priority_straight_right_left_inside_the_grid(tmp_path, monkeypatch):
-    def prohibit(data):
-        data["signs"][0]["route"] = "no_straight"
-
-    app, summary, written = run(tmp_path, monkeypatch, prohibit)
+def test_a_prohibition_sign_skips_the_exit_outside_the_grid(tmp_path, monkeypatch):
+    app, summary, written = run(tmp_path, monkeypatch)
     confirmed = events_of(app, EventKind.SIGN_CONFIRMED)[0]
     assert confirmed["route"] == "no_straight"
-    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (-1.0, 1.1)
+    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (1.0, 1.1)
     assert summary.state is MissionState.FINISHED
     assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
 
 
-def test_no_left_sends_the_car_straight_first(tmp_path, monkeypatch):
+def test_no_left_sends_the_car_straight_toward_the_next_waypoint(tmp_path, monkeypatch):
     def prohibit(data):
         data["signs"][1]["route"] = "no_left"
         data["max_duration_s"] = 20.0
@@ -104,7 +107,7 @@ def test_no_left_sends_the_car_straight_first(tmp_path, monkeypatch):
     app, summary, written = run(tmp_path, monkeypatch, prohibit)
     confirmed = events_of(app, EventKind.SIGN_CONFIRMED)[1]
     assert confirmed["route"] == "no_left"
-    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (-1.0, -1.1)
+    assert (confirmed["next_x_m"], confirmed["next_y_m"]) == (1.0, -1.1)
     assert summary.exit_code == EXIT_ABORTED and events_of(app, EventKind.FAILSAFE)[0]["detail"] == "max_duration"
     assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
 
@@ -118,7 +121,7 @@ def test_a_sign_seen_only_at_the_corner_is_recovered_in_corner_wait_sign(tmp_pat
 
 
 def test_a_corner_that_never_shows_its_sign_trips_the_sign_timeout(tmp_path, monkeypatch):
-    _, summary, written = run(tmp_path, monkeypatch, without_sign_at(-1.0, 4.0))
+    _, summary, written = run(tmp_path, monkeypatch, without_sign_at(1.0, 4.0))
     assert summary.state is MissionState.FAILSAFE and summary.failsafe_reason is FailsafeReason.SIGN_TIMEOUT
     assert summary.exit_code == EXIT_FAILSAFE
     assert_every_packet_decodes_and_the_last_is_the_emergency_stop(written)
@@ -160,7 +163,7 @@ def test_the_scenario_time_limit_aborts_with_max_duration(tmp_path, monkeypatch)
 def test_the_max_duration_argument_overrides_the_scenario(tmp_path):
     app = build_mock_app(CONFIG_DIR, DEFAULT_SCENARIO, "sim", threading.Event(), max_duration_s=1.5)
     assert app.max_duration_s == 1.5
-    assert build_mock_app(CONFIG_DIR, DEFAULT_SCENARIO, "sim", threading.Event()).max_duration_s == 120.0
+    assert build_mock_app(CONFIG_DIR, DEFAULT_SCENARIO, "sim", threading.Event()).max_duration_s == 240.0
 
 
 def test_cleanup_steps_all_run_even_when_the_first_fails(tmp_path, monkeypatch):
@@ -194,10 +197,14 @@ def test_check_config_mock_lists_every_validated_file_without_importing_torch():
     assert "vehicle.json OK" not in lines
 
 
-def test_check_config_esp32_with_the_real_vehicle_names_the_three_pending_keys():
+def test_check_config_esp32_with_pending_vehicle_values_names_the_three_keys(config_dir_with_pending_vehicle):
     with pytest.raises(ConfigError) as caught:
-        check_config("esp32", CONFIG_DIR, PROJECT_DIR)
+        check_config("esp32", config_dir_with_pending_vehicle, PROJECT_DIR)
     assert all(key in str(caught.value) for key in LIMIT_CONFIG_KEYS)
+
+
+def test_check_config_esp32_with_the_real_vehicle_lists_vehicle_json_ok():
+    assert "vehicle.json OK" in check_config("esp32", CONFIG_DIR, PROJECT_DIR)
 
 
 def test_check_config_rejects_a_sign_confidence_below_the_detector_threshold(tmp_path):
@@ -280,7 +287,7 @@ class FakeGazeboTransport:
 @pytest.fixture
 def fake_transport(monkeypatch):
     transport = FakeGazeboTransport()
-    monkeypatch.setattr("robocar.app.RosGazeboTransport", lambda gazebo: transport)
+    monkeypatch.setattr("robocar.app.RclpyTransport", lambda link, sim: transport)
     return transport
 
 
@@ -302,3 +309,137 @@ def test_build_gazebo_app_without_rclpy_raises_config_error(monkeypatch):
     monkeypatch.setitem(sys.modules, "rclpy", None)
     with pytest.raises(ConfigError, match="rclpy"):
         build_gazebo_app(CONFIG_DIR, PROJECT_DIR, GAZEBO_SCENARIO, threading.Event())
+
+
+def test_check_config_ros2_without_rclpy_raises_with_the_source_hint(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", None)
+    with pytest.raises(ConfigError, match="source /opt/ros/jazzy/setup.bash"):
+        check_config("ros2", CONFIG_DIR, PROJECT_DIR)
+
+
+def test_check_config_ros2_lists_the_vehicle_and_ros2_files_when_rclpy_exists(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", SimpleNamespace(__file__="/opt/ros/rclpy/__init__.py"))
+    lines = check_config("ros2", CONFIG_DIR, PROJECT_DIR)
+    assert "vehicle.json OK" in lines and "ros2.json OK" in lines
+    assert lines[-1] == "rclpy /opt/ros/rclpy/__init__.py"
+
+
+ROS2_RUN_S = 0.3
+
+
+class FakeRos2Transport:
+    """`Ros2Transport` em tempo real com `/odom` vivo, que pode ficar mudo ou falhar depois do `trigger`."""
+
+    def __init__(self, ready_error=None):
+        self.events = []
+        self.ready_error = ready_error
+        self.silent = False
+        self.broken = False
+        self.silent_reading = None
+
+    def wait_ready(self, timeout_real_s):
+        if self.ready_error:
+            raise self.ready_error
+
+    def publish_cmd(self, linear_m_s, angular_rad_s):
+        self.events.append((linear_m_s, angular_rad_s))
+
+    def latest_odom(self):
+        if self.broken:
+            raise RuntimeError("falha inesperada do transporte")
+        if self.silent:
+            return self.silent_reading
+        now_s = time.monotonic()
+        self.silent_reading = OdomReading(OdomSample(0.0, 0.0, 0.0, now_s), now_s, now_s)
+        return self.silent_reading
+
+    def now_s(self):
+        return time.monotonic()
+
+    def close(self):
+        self.events.append("closed")
+
+
+class FakeRealSense:
+    def __init__(self, config, clock):
+        self._clock = clock
+        self._closed = False
+
+    def read(self):
+        if self._closed:
+            raise CameraUnavailableError("Câmera fechada")
+        time.sleep(0.02)
+        return Frame(np.zeros((480, 640, 3), np.uint8), None, self._clock())
+
+    def close(self):
+        self._closed = True
+
+
+@pytest.fixture
+def ros2_transport(monkeypatch):
+    transport = FakeRos2Transport()
+    monkeypatch.setattr("robocar.app.RclpyTransport", lambda link, sim: transport)
+    monkeypatch.setattr("robocar.camera.realsense.RealSenseCamera", FakeRealSense)
+    monkeypatch.setattr("robocar.app.build_sign_detector", lambda vision, project_dir: SimpleNamespace(confidence=0.4))
+    return transport
+
+
+def test_build_ros2_app_wires_the_ros2_backend_on_the_real_clock_without_simulator_hooks(ros2_transport):
+    app = build_ros2_app(CONFIG_DIR, PROJECT_DIR, threading.Event(), 12.0)
+    assert isinstance(app.backend, Ros2Backend)
+    assert app.max_duration_s == 12.0 and app.device is None
+    assert app.on_start is None and app.on_stop is None
+
+
+def test_build_ros2_app_closes_the_transport_when_the_odom_does_not_arrive(ros2_transport):
+    ros2_transport.ready_error = RuntimeError("sem /odom")
+    with pytest.raises(RuntimeError, match="odom"):
+        build_ros2_app(CONFIG_DIR, PROJECT_DIR, threading.Event())
+    assert ros2_transport.events == ["closed"]
+
+
+def test_build_ros2_app_without_rclpy_raises_config_error(monkeypatch):
+    monkeypatch.setitem(sys.modules, "rclpy", None)
+    with pytest.raises(ConfigError, match="rclpy"):
+        build_ros2_app(CONFIG_DIR, PROJECT_DIR, threading.Event())
+
+
+def test_building_the_ros2_app_stops_at_the_config_error_before_opening_anything(config_dir_with_pending_vehicle):
+    with pytest.raises(ConfigError, match="max_speed_m_s"):
+        build_ros2_app(config_dir_with_pending_vehicle, PROJECT_DIR, threading.Event())
+
+
+def run_ros2_until(ros2_transport, trigger):
+    """Roda o app `ros2` e dispara `trigger(transport)` quando passam `ROS2_RUN_S` s; devolve o resumo."""
+    app = build_ros2_app(CONFIG_DIR, PROJECT_DIR, threading.Event())
+    started_s = time.monotonic()
+    fired = []
+
+    def should_stop():
+        if not fired and time.monotonic() - started_s > ROS2_RUN_S:
+            fired.append(True)
+            return trigger(ros2_transport)
+        return None
+
+    return run_app(app, should_stop)
+
+
+def make_silent(transport):
+    transport.silent = True
+
+
+def make_broken(transport):
+    transport.broken = True
+
+
+@pytest.mark.parametrize("trigger, exit_code", [
+    (lambda transport: "SIGINT", EXIT_ABORTED),
+    (lambda transport: "SIGTERM", EXIT_ABORTED),
+    (make_silent, EXIT_FAILSAFE),
+    (make_broken, EXIT_INTERNAL_ERROR),
+])
+def test_the_ros2_app_publishes_zero_velocity_before_closing_the_transport_on_every_exit(ros2_transport, trigger,
+                                                                                         exit_code):
+    summary = run_ros2_until(ros2_transport, trigger)
+    assert summary.exit_code == exit_code
+    assert ros2_transport.events[-2:] == [(0.0, 0.0), "closed"]

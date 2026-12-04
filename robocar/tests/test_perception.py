@@ -103,3 +103,54 @@ def test_real_traffic_light_detector_is_accepted_as_the_light_detector(camera_co
     perception = InlinePerception(FrameSequenceCamera([frame(0.1)]), detector,
                                   SignDetector(CountingRuntime(())), camera_config)
     assert perception.step(PerceptionMode.TRAFFIC_LIGHT, 0.2).light.start_authorized is False
+
+
+NEAR_BOX_PX = (420.0, 150.0, 480.0, 210.0)
+FAR_BOX_PX = (360.0, 215.0, 380.0, 235.0)
+
+
+def frame_with_depths(near_depth_m, far_depth_m, stamp_s=0.1):
+    """Quadro com a placa próxima em `NEAR_BOX_PX` e a distante, alinhada atrás, em `FAR_BOX_PX`."""
+    depth = np.full((HEIGHT_PX, WIDTH_PX), np.nan, dtype=np.float32)
+    for box, value in ((NEAR_BOX_PX, near_depth_m), (FAR_BOX_PX, far_depth_m)):
+        if value is not None:
+            depth[int(box[1]):int(box[3]), int(box[0]):int(box[2])] = value
+    return Frame(np.zeros((HEIGHT_PX, WIDTH_PX, 3), dtype=np.uint8), depth, stamp_s)
+
+
+def test_the_nearest_sign_wins_even_with_a_lower_score_and_the_far_one_does_not_make_it_ambiguous(camera_config):
+    detections = (Detection("proibido_virar_direita", 0.80, FAR_BOX_PX),
+                  Detection("proibido_virar_esquerda", 0.55, NEAR_BOX_PX))
+    perception, *_ = build([frame_with_depths(1.6, 3.6)], camera_config, detections)
+    sample = perception.step(PerceptionMode.SIGNS, 0.2)
+    assert sample.sign.route is Route.NO_LEFT and sample.sign.reason == "accepted"
+    assert sample.sign.score == pytest.approx(0.55) and sample.sign.selected_box == NEAR_BOX_PX
+    assert sample.sign_depth_m == pytest.approx(1.6)
+    assert len(sample.sign.detections) == 2
+
+
+def test_without_valid_depth_the_largest_box_wins(camera_config):
+    detections = (Detection("virar_direita", 0.95, FAR_BOX_PX), Detection("virar_esquerda", 0.60, NEAR_BOX_PX))
+    perception, *_ = build([frame_with_depths(None, None)], camera_config, detections)
+    sample = perception.step(PerceptionMode.SIGNS, 0.2)
+    assert sample.sign.route is Route.LEFT and sample.sign_depth_m is None
+
+
+def test_a_detection_below_the_threshold_is_not_a_candidate(camera_config):
+    detections = (Detection("virar_direita", 0.30, NEAR_BOX_PX), Detection("virar_esquerda", 0.60, FAR_BOX_PX))
+    perception, *_ = build([frame_with_depths(1.0, 3.0)], camera_config, detections)
+    sample = perception.step(PerceptionMode.SIGNS, 0.2)
+    assert sample.sign.route is Route.LEFT and sample.sign_depth_m == pytest.approx(3.0)
+
+
+def test_equal_depths_fall_back_to_the_higher_score(camera_config):
+    detections = (Detection("virar_direita", 0.60, FAR_BOX_PX), Detection("virar_esquerda", 0.90, NEAR_BOX_PX))
+    perception, *_ = build([frame_with_depths(2.0, 2.0)], camera_config, detections)
+    assert perception.step(PerceptionMode.SIGNS, 0.2).sign.route is Route.LEFT
+
+
+def test_a_single_detection_behaves_as_before(camera_config):
+    perception, *_ = build([frame(0.1)], camera_config)
+    sample = perception.step(PerceptionMode.SIGNS, 0.2)
+    assert sample.sign.route is Route.LEFT and sample.sign.score == pytest.approx(0.9)
+    assert sample.sign.selected_box == SIGN_BOX_PX and sample.sign_depth_m == pytest.approx(SIGN_DEPTH_M)

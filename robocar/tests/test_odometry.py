@@ -1,4 +1,6 @@
+import dataclasses
 import math
+from pathlib import Path
 
 import pytest
 
@@ -37,6 +39,8 @@ def test_straight_line_follows_initial_yaw(vehicle):
 
 
 def test_arc_yaw_rate_matches_v_tan_delta_over_wheelbase(vehicle):
+    # A cinemática é geométrica; a ida e volta só fecha com a bitola efetiva igual à geométrica.
+    vehicle = dataclasses.replace(vehicle, odom_track_width_m=vehicle.track_width_rear_m)
     speed_m_s, steer_rad, dt_s, steps = 0.5, 0.3, 0.02, 50
     left_rad_s, right_rad_s = rear_wheel_speeds_rad_s(speed_m_s, steer_rad, vehicle)
     odometry = WheelOdometry(vehicle, Pose(0.0, 0.0, 0.0))
@@ -74,3 +78,22 @@ def test_reset_sets_pose_and_next_update_is_a_baseline(vehicle):
     odometry.update(1000, 1000)
     odometry.reset(Pose(5.0, 5.0, 1.0))
     assert odometry.update(50_000, 50_000) == Pose(5.0, 5.0, 1.0)
+
+
+def test_yaw_follows_the_effective_track_width_not_the_geometric_one(vehicle):
+    effective = dataclasses.replace(vehicle, odom_track_width_m=vehicle.track_width_rear_m * 1.05)
+    left_rad, right_rad = 10.0, 20.0
+    odometry = WheelOdometry(effective, Pose(0.0, 0.0, 0.0))
+    odometry.update(0, 0)
+    pose = odometry.update(ticks_for(left_rad, vehicle), ticks_for(right_rad, vehicle))
+    delta_m = vehicle.wheel_radius_m * (right_rad - left_rad)
+    assert pose.yaw_rad == pytest.approx(delta_m / effective.odom_track_width_m, abs=1e-3)
+    assert abs(pose.yaw_rad - delta_m / vehicle.track_width_rear_m) > 1e-2
+
+
+def test_only_the_odometry_and_the_encoder_node_read_the_effective_track_width():
+    src = Path(__file__).resolve().parents[1] / "src" / "robocar"
+    assert "odom_track_width_m" in (src / "odometry.py").read_text(encoding="utf-8")
+    for name in ("kinematics.py", "gazebo_truth.py"):
+        text = (src / name).read_text(encoding="utf-8")
+        assert "odom_track_width_m" not in text and "track_width_rear_m" in text

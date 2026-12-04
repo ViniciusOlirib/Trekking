@@ -1,6 +1,7 @@
 """Odometria por encoders das rodas traseiras. Convenção de sinais em `robocar.kinematics`."""
 import math
 from dataclasses import dataclass
+from typing import Protocol
 
 from .bridge.protocol import wrap_int32
 from .settings import VehicleConfig
@@ -24,9 +25,15 @@ def wrapped_tick_delta(new_ticks: int, old_ticks: int) -> int:
     return wrap_int32(new_ticks - old_ticks)
 
 
+class TickStatus(Protocol):
+    enc_left_ticks: int
+    enc_right_ticks: int
+
+
 class WheelOdometry:
     """Integra ticks acumulados `int32` dos encoders em uma `Pose`, no ponto médio de cada passo.
 
+    O rumo usa a bitola efetiva `odom_track_width_m` (calibração D36), não a geométrica.
     A primeira chamada de `update` (e a primeira depois de `reset`) só registra os contadores,
     sem mover a pose.
     """
@@ -54,7 +61,7 @@ class WheelOdometry:
         right_rad = wrapped_tick_delta(enc_right_ticks, last_ticks[1]) * self._rad_per_tick
         radius_m = self._vehicle.wheel_radius_m
         distance_m = radius_m * (left_rad + right_rad) / 2
-        yaw_change_rad = radius_m * (right_rad - left_rad) / self._vehicle.track_width_rear_m
+        yaw_change_rad = radius_m * (right_rad - left_rad) / self._vehicle.odom_track_width_m
         mid_yaw_rad = self._pose.yaw_rad + yaw_change_rad / 2
         self._pose = Pose(
             self._pose.x_m + distance_m * math.cos(mid_yaw_rad),
@@ -62,3 +69,6 @@ class WheelOdometry:
             normalize_angle_rad(self._pose.yaw_rad + yaw_change_rad),
         )
         return self._pose
+
+    def update_from_status(self, status: TickStatus) -> Pose:
+        return self.update(status.enc_left_ticks, status.enc_right_ticks)

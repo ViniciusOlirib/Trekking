@@ -1,4 +1,4 @@
-"""Montagem e execução da missão: modos `mock` (offline), `gazebo` (simulador) e `esp32` (hardware real).
+"""Montagem e execução da missão: modos `mock` (offline), `gazebo` (simulador), `esp32` e `ros2` (carro real).
 
 `run_app` é o único dono da limpeza: qualquer saída, normal, por exceção ou por pedido de parada,
 envia `stop()` (`STOP_ESTOP`), encerra a percepção e fecha o backend.
@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .bridge.backend import RobotBackend
-from .bridge.gazebo import GazeboBackend, RosGazeboTransport
 from .bridge.mock_esp32 import FreeRunningMockEsp32Backend, MockEsp32Device
+from .bridge.ros2 import RclpyTransport, Ros2Backend
 from .camera.gazebo import GazeboCamera
 from .gazebo_harness import (
     ScriptedSignDetector,
@@ -31,6 +31,7 @@ from .mission.threaded_perception import ThreadedPerception
 from .navigation import CircuitNavigator
 from .odometry import Pose, WheelOdometry
 from .offline import RealTimeWait, ScenarioProcessor, SimClock, SyntheticCamera, load_scenario
+from .pose import OdomPose
 from .settings import (
     CONFIG_DIR,
     BridgeConfig,
@@ -47,6 +48,7 @@ from .settings import (
     load_gazebo,
     load_mission,
     load_navigation,
+    load_ros2,
     load_traffic_light,
     load_vehicle,
     load_vision,
@@ -56,12 +58,14 @@ from .traffic_light import TrafficLightDetector
 
 LOGGER = logging.getLogger(__name__)
 
-MODES = ("mock", "esp32", "gazebo")
+MODES = ("mock", "esp32", "ros2", "gazebo")
 TIME_MODES = ("real", "sim")
-VEHICLE_FILE = {"mock": "vehicle_sim.json", "esp32": "vehicle.json", "gazebo": "vehicle_sim.json"}
+VEHICLE_FILE = {"mock": "vehicle_sim.json", "esp32": "vehicle.json", "ros2": "vehicle.json",
+                "gazebo": "vehicle_sim.json"}
 DEFAULT_SCENARIO = Path("scenarios") / "mock_default.json"
 DEFAULT_GAZEBO_SCENARIO = Path("scenarios") / "gazebo_default.json"
 GAZEBO_FILE = "gazebo.json"
+ROS2_FILE = "ros2.json"
 RCLPY_MISSING = "rclpy indisponível: rode `source /opt/ros/jazzy/setup.bash` e instale requirements-gazebo.txt"
 PROJECT_DIR = CONFIG_DIR.parent
 SIM_FRAMES_PER_CONTROL_PERIOD = 2
@@ -144,11 +148,15 @@ def check_config(mode: str, config_dir: Path, project_dir: Path) -> list[str]:
         load_gazebo(config_dir / GAZEBO_FILE)
         load_gazebo_scenario(config_dir / DEFAULT_GAZEBO_SCENARIO)
         files += [GAZEBO_FILE, DEFAULT_GAZEBO_SCENARIO.as_posix()]
+    if mode == "ros2":
+        load_ros2(config_dir / ROS2_FILE)
+        files.append(ROS2_FILE)
     lines = [f"{name} OK" for name in files]
-    return lines + _gazebo_environment() if mode == "gazebo" else lines
+    lines.append(f"odom_track_width_m={configs.vehicle.odom_track_width_m} (bitola efetiva da odometria)")
+    return lines + _ros_environment() if mode in ("ros2", "gazebo") else lines
 
 
-def _gazebo_environment() -> list[str]:
+def _ros_environment() -> list[str]:
     """Versões e caminhos de `numpy`, `torch` e `rclpy`; exige `rclpy` e os pacotes do `.venv` (sem sombra do ROS)."""
     try:
         rclpy = importlib.import_module("rclpy")
@@ -203,7 +211,7 @@ def build_mock_app(config_dir: Path, scenario_path: Path, time_mode: str, stop_e
 
 def build_gazebo_app(config_dir: Path, project_dir: Path, scenario_path: Path, stop_event: threading.Event,
                      max_duration_s: float | None = None) -> MissionApp:
-    """Missão no Gazebo: o mesmo núcleo do `mock`, com juntas das rodas como encoders e câmera do simulador.
+    """Missão no Gazebo: o mesmo núcleo do `mock`, com a pose pelo `/wheel_odom` do nó de encoders e a câmera do simulador.
 
     Exige o ROS 2 carregado e o Gazebo no ar (`tools/run_gazebo_mission.sh`). Relógio e `sleep` seguem o tempo
     simulado (`/clock`). `max_duration_s` sobrepõe o do roteiro. Se a montagem falha no meio, o transporte é
@@ -219,18 +227,19 @@ def build_gazebo_app(config_dir: Path, project_dir: Path, scenario_path: Path, s
     check_mission_compatibility(configs.mission, configs.navigation, detector_confidence)
     navigator = CircuitNavigator(configs.navigation, configs.vehicle)
     start = configs.navigation.start_finish
-    odometry = WheelOdometry(configs.vehicle, Pose(start.x_m, start.y_m, start.yaw_rad))
+    pose_source = OdomPose(Pose(start.x_m, start.y_m, start.yaw_rad))
     with ExitStack() as opened:
         try:
-            transport = RosGazeboTransport(gazebo)
+            transport = RclpyTransport(gazebo.link, gazebo)
         except ImportError as exc:
             raise ConfigError(RCLPY_MISSING) from exc
         opened.callback(transport.close)
-        transport.wait_ready(gazebo.startup_timeout_real_s)
-        backend = GazeboBackend(transport, gazebo, configs.bridge, configs.vehicle, time.monotonic)
+        transport.wait_ready(gazebo.link.startup_timeout_real_s)
+        backend = Ros2Backend(transport, configs.bridge, configs.vehicle, time.monotonic,
+                              gazebo.link_timeout_real_s)
         camera = GazeboCamera(transport, configs.camera)
         if detector is None:
-            detector = ScriptedSignDetector(scenario, lambda: navigator.target, lambda: odometry.pose,
+            detector = ScriptedSignDetector(scenario, lambda: navigator.target, lambda: pose_source.pose,
                                             (configs.mission.sign_window_min_m, configs.mission.sign_window_max_m),
                                             configs.vehicle.wheelbase_m)
         processor = DetectorProcessor(TrafficLightDetector(configs.traffic_light), detector, configs.camera)
@@ -242,7 +251,7 @@ def build_gazebo_app(config_dir: Path, project_dir: Path, scenario_path: Path, s
         def sleep(dt_s: float) -> None:
             transport.wait_until(clock() + dt_s, dt_s + gazebo.link_timeout_real_s)
 
-        manager = MissionManager(configs.mission, backend, odometry, navigator, perception, start,
+        manager = MissionManager(configs.mission, backend, pose_source, navigator, perception, start,
                                  backend.command_period_s)
         runner = MissionRunner(manager, backend.command_period_s, clock, sleep)
         app = MissionApp(manager, runner, backend, perception, clock, None,
@@ -289,6 +298,43 @@ def build_esp32_app(config_dir: Path, project_dir: Path, stop_event: threading.E
         processor = DetectorProcessor(TrafficLightDetector(configs.traffic_light), detector, configs.camera)
         perception = ThreadedPerception(camera, processor, time.monotonic, configs.mission.perception_join_timeout_s)
         manager = MissionManager(configs.mission, backend, odometry, navigator, perception, start,
+                                 backend.command_period_s)
+        runner = MissionRunner(manager, backend.command_period_s, time.monotonic, stop_event.wait)
+        app = MissionApp(manager, runner, backend, perception, time.monotonic, None, max_duration_s)
+        opened.pop_all()
+    return app
+
+
+def build_ros2_app(config_dir: Path, project_dir: Path, stop_event: threading.Event,
+                   max_duration_s: float | None = None) -> MissionApp:
+    """Missão no carro real pelo contrato ROS 2: `/cmd_vel`, `/odom`, RealSense e os detectores treinados.
+
+    Os valores do `vehicle.json` e o limiar do detector são checados antes de abrir qualquer coisa
+    (`ConfigError`). Exige o ROS 2 carregado e a `hardware_interface` publicando o `/odom`. Se a montagem falha no
+    meio, o que já foi aberto é fechado antes de propagar.
+    """
+    from .camera.realsense import RealSenseCamera
+
+    configs = _load_configs("ros2", config_dir)
+    ros2 = load_ros2(config_dir / ROS2_FILE)
+    detector = build_sign_detector(configs.vision, project_dir)
+    check_mission_compatibility(configs.mission, configs.navigation, detector.confidence)
+    navigator = CircuitNavigator(configs.navigation, configs.vehicle)
+    start = configs.navigation.start_finish
+    pose_source = OdomPose(Pose(start.x_m, start.y_m, start.yaw_rad))
+    with ExitStack() as opened:
+        try:
+            transport = RclpyTransport(ros2, None)
+        except ImportError as exc:
+            raise ConfigError(RCLPY_MISSING) from exc
+        opened.callback(transport.close)
+        transport.wait_ready(ros2.startup_timeout_real_s)
+        backend = Ros2Backend(transport, configs.bridge, configs.vehicle, time.monotonic, None)
+        camera = RealSenseCamera(configs.camera, time.monotonic)
+        opened.callback(camera.close)
+        processor = DetectorProcessor(TrafficLightDetector(configs.traffic_light), detector, configs.camera)
+        perception = ThreadedPerception(camera, processor, time.monotonic, configs.mission.perception_join_timeout_s)
+        manager = MissionManager(configs.mission, backend, pose_source, navigator, perception, start,
                                  backend.command_period_s)
         runner = MissionRunner(manager, backend.command_period_s, time.monotonic, stop_event.wait)
         app = MissionApp(manager, runner, backend, perception, time.monotonic, None, max_duration_s)

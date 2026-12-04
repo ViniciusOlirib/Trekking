@@ -6,9 +6,15 @@
   "sign_ahead_m": 0.25,
   "sign_lateral_m": 0.30,
   "signs": [
-    {"x_m": -1.0, "y_m": 4.0, "approach": "west",  "route": "left"},
-    {"x_m": -1.0, "y_m": 1.1, "approach": "south", "route": "left"},
-    {"x_m": 1.0,  "y_m": 1.1, "approach": "east",  "route": "left"},
-    {"x_m": 1.0,  "y_m": 4.0, "approach": "north", "route": "right"}
+    {"x_m": 1.0, "y_m": 4.0, "approach": "west", "route": "no_straight"},
+    {"x_m": 1.0, "y_m": 1.1, "approach": "south", "route": "right"},
+    {"x_m": -1.0, "y_m": 1.1, "approach": "west", "route": "straight"},
+    {"x_m": -6.0, "y_m": 1.1, "approach": "west", "route": "left"},
+    {"x_m": -6.0, "y_m": -1.1, "approach": "south", "route": "no_straight"},
+    {"x_m": -1.0, "y_m": -1.1, "approach": "east", "route": "no_right"},
+    {"x_m": 1.0, "y_m": -1.1, "approach": "east", "route": "no_left"},
+    {"x_m": 6.0, "y_m": -1.1, "approach": "east", "route": "left"},
+    {"x_m": 6.0, "y_m": 1.1, "approach": "north", "route": "straight"},
+    {"x_m": 6.0, "y_m": 4.0, "approach": "north", "route": "left"}
   ]
 }

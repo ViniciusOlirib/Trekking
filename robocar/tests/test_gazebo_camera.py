@@ -17,7 +17,7 @@ class FakeTransport:
         self.ready = True
         self.waits = []
 
-    def latest_images(self):
+    def latest_images(self, require_depth=True):
         return self.color, self.depth
 
     def wait_for_images(self, after_stamp_s, real_timeout_s, require_depth):

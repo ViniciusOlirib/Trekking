@@ -81,14 +81,14 @@ def detect_regions(hsv: np.ndarray, color: LampColor, config: TrafficLightConfig
     regions = []
     for contour in contours:
         area = cv2.contourArea(contour)
-        if area < config.min_area_px2:
+        if area < _for_color(config.min_area_px2, color):
             continue
         perimeter = cv2.arcLength(contour, True)
         if perimeter <= 0:
             continue
         circularity = 4 * math.pi * area / perimeter ** 2
         x, y, width, height = cv2.boundingRect(contour)
-        if circularity < config.min_circularity or not min_aspect <= width / height <= max_aspect:
+        if circularity < _for_color(config.min_circularity, color) or not min_aspect <= width / height <= max_aspect:
             continue
         regions.append(Region((x + width / 2, y + height / 2), (width + height) / 2, (x, y, width, height), area))
     regions.sort(key=lambda region: region.area_px2, reverse=True)

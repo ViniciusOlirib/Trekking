@@ -13,9 +13,6 @@ SIDES_PX = (40, 70, 110)
 CENTER_PX = (470, 200)
 BACKGROUND_BGR = 220
 PERSPECTIVE_SKEW_PX = 0.04
-MANDATORY_ROUTES = (Route.LEFT, Route.RIGHT, Route.STRAIGHT)
-UNREAD_REASON = ("o detector treinado não lê as texturas azuis geradas (scores abaixo de 0,1 nas 3 escalas, "
-                 "2 desenhos testados); o manifesto só valida imagens sintéticas próprias")
 
 
 @pytest.fixture(scope="module")
@@ -35,11 +32,7 @@ def scene_with(texture, side_px):
     return scene
 
 
-@pytest.mark.parametrize("route", [
-    pytest.param(route, marks=pytest.mark.xfail(strict=False, reason=UNREAD_REASON)) if route in MANDATORY_ROUTES
-    else route
-    for route in Route
-])
+@pytest.mark.parametrize("route", list(Route))
 def test_detector_reads_the_texture_at_three_scales(detector, route):
     texture = make_sign_texture(route)
     reads = [detector.detect(scene_with(texture, side_px)).route for side_px in SIDES_PX]

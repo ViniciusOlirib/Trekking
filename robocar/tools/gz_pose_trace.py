@@ -21,7 +21,7 @@ def main(model: str) -> None:
         buffer = []
         marker = f'  name: "{model}"'
         start = text.find(marker)
-        header = re.search(rf"sec: (\d+)\s+nsec: (\d+)", text)
+        header = re.search(r"sec: (\d+)\s+nsec: (\d+)", text)
         if start < 0 or header is None:
             continue
         pose = text[start:].split("pose {")[0]

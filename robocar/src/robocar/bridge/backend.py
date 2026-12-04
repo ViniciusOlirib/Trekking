@@ -13,13 +13,26 @@ class DriveCommand:
 
 
 @dataclass(frozen=True)
+class OdomSample:
+    """Pose do eixo traseiro no frame `odom` do publicador (m; yaw em rad anti-horário) e `stamp_s` do cabeçalho."""
+    x_m: float
+    y_m: float
+    yaw_rad: float
+    stamp_s: float
+
+
+@dataclass(frozen=True)
 class RobotStatus:
-    """Último status do ESP32, com o instante `stamp_s` (s, relógio injetado) em que foi lido."""
+    """Último status do robô, com o instante `stamp_s` (s, relógio injetado) em que foi lido.
+
+    `odom` vem preenchido só pelo `Ros2Backend`; nos demais backends é `None` e a pose sai dos ticks.
+    """
     seq: int
     flags: StatusFlags
     enc_left_ticks: int
     enc_right_ticks: int
     stamp_s: float
+    odom: OdomSample | None = None
 
 
 class LinkLostError(RuntimeError):

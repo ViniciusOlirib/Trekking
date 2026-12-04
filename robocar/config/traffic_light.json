@@ -11,12 +11,12 @@
       {"low": [16, 120, 130], "high": [35, 255, 255]}
     ],
     "green": [
-      {"low": [36, 100, 100], "high": [85, 255, 255]}
+      {"low": [41, 38, 100], "high": [90, 255, 255]}
     ]
   },
   "morph_kernel_px": 5,
-  "min_area_px2": 150,
-  "min_circularity": 0.65,
+  "min_area_px2": {"red": 150, "yellow": 150, "green": 68},
+  "min_circularity": {"red": 0.65, "yellow": 0.65, "green": 0.44},
   "aspect_ratio": [0.70, 1.40],
   "tracking_tolerance_factor": 0.75,
   "tracking_min_tolerance_px": 8,

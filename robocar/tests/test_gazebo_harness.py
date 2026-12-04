@@ -51,8 +51,11 @@ def write_scenario(tmp_path, change):
     return path
 
 
-def test_default_scenario_loads_with_the_four_corner_signs(scenario):
-    assert [sign.route for sign in scenario.signs] == [Route.LEFT, Route.LEFT, Route.LEFT, Route.RIGHT]
+def test_default_scenario_loads_with_the_ten_corner_signs_of_the_route(scenario):
+    assert [sign.route for sign in scenario.signs] == [
+        Route.NO_STRAIGHT, Route.RIGHT, Route.STRAIGHT, Route.LEFT, Route.NO_STRAIGHT, Route.NO_RIGHT, Route.NO_LEFT,
+        Route.LEFT, Route.STRAIGHT, Route.LEFT]
+    assert {sign.route for sign in scenario.signs} == set(Route)
     assert scenario.sign_source is harness.SignSource.SCRIPTED
     assert scenario.traffic_light.green_at_s == 8.0
     assert scenario.ground_truth == harness.GroundTruthLimits(0.40, 0.30, 0.02)
@@ -80,7 +83,7 @@ def test_scenario_rule_violations_raise_config_error_naming_the_key(tmp_path, ch
 def test_the_same_corner_with_another_approach_is_allowed(tmp_path):
     def add_other_approach(data):
         data["signs"].append({**data["signs"][0], "approach": "north"})
-    assert len(load_gazebo_scenario(write_scenario(tmp_path, add_other_approach)).signs) == 5
+    assert len(load_gazebo_scenario(write_scenario(tmp_path, add_other_approach)).signs) == 11
 
 
 @pytest.mark.parametrize("approach, expected_xy, expected_yaw", [
@@ -131,7 +134,7 @@ def test_projection_puts_left_points_left_and_high_points_up():
 
 @pytest.fixture
 def detector(scenario, vehicle):
-    state = {"target": Corner("c1", -1.0, 4.0), "pose": Pose(0.5, 4.0, math.pi)}
+    state = {"target": Corner("c1", 1.0, 4.0), "pose": Pose(2.5, 4.0, math.pi)}
     mission = load_mission(CONFIG_DIR / "mission.json")
     window = (mission.sign_window_min_m, mission.sign_window_max_m)
     built = ScriptedSignDetector(scenario, lambda: state["target"], lambda: state["pose"], window,
@@ -145,13 +148,13 @@ BLANK = np.zeros(IMAGE_SIZE, np.uint8)
 def test_scripted_detector_reports_the_sign_inside_the_window_with_a_box_on_the_projection(detector, vehicle):
     scripted, _ = detector
     observation = scripted.detect(BLANK)
-    assert (observation.route, observation.score, observation.reason) == (Route.LEFT, 0.9, "accepted")
+    assert (observation.route, observation.score, observation.reason) == (Route.NO_STRAIGHT, 0.9, "accepted")
     x0, y0, x1, y1 = observation.selected_box
     assert x1 - x0 == y1 - y0 == 2 * harness.SCRIPTED_BOX_HALF_PX
     assert 320 < (x0 + x1) / 2 < 640
 
 
-@pytest.mark.parametrize("x_m", [2.6, -0.5])
+@pytest.mark.parametrize("x_m", [4.6, 1.5])
 def test_scripted_detector_sees_nothing_outside_the_window(detector, x_m):
     scripted, state = detector
     state["pose"] = Pose(x_m, 4.0, math.pi)
@@ -160,7 +163,7 @@ def test_scripted_detector_sees_nothing_outside_the_window(detector, x_m):
 
 def test_scripted_detector_matches_the_corner_and_the_arrival_heading(detector):
     scripted, state = detector
-    state["pose"] = Pose(-1.0, 2.5, -math.pi / 2)
+    state["pose"] = Pose(1.0, 2.5, -math.pi / 2)
     assert scripted.detect(BLANK).route is None
     state["target"] = Corner("other", 6.0, 4.0)
     state["pose"] = Pose(4.0, 4.0, math.pi)

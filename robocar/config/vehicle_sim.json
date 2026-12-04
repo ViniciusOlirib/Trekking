@@ -15,6 +15,10 @@
     "value": 0.1245,
     "todo": "URDF"
   },
+  "odom_track_width_m": {
+    "value": 0.169,
+    "todo": "melhor valor entre as calibrações do Cycle 7 (0,1662 no perfil das curvas isoladas e 0,1791 a esterço máximo pioram a volta; 0,169 pelo rumo real da 1ª curva da missão)"
+  },
   "max_steer_rad": {
     "value": 0.5236,
     "todo": "URDF steer_limit"

@@ -13,7 +13,8 @@ from ..bridge.backend import DriveCommand, LinkLostError, RobotBackend
 from ..bridge.protocol import CrcMismatchError, StatusFlags
 from ..camera.source import CameraUnavailableError
 from ..navigation import STOP_COMMAND, CircuitNavigator, NavigationStep, NavState, NoValidExitError
-from ..odometry import Pose, WheelOdometry
+from ..odometry import Pose
+from ..pose import PoseProvider
 from ..settings import Corner, MissionConfig, StartFinishConfig, check_mission_compatibility
 from ..signs.detector import Route
 from .perception import Perception, PerceptionMode, PerceptionSample
@@ -102,7 +103,7 @@ class MissionManager:
     também aciona o fail-safe (`UNEXPECTED_ERROR`), mas é relançada para o bug não passar em silêncio.
     """
 
-    def __init__(self, config: MissionConfig, backend: RobotBackend, odometry: WheelOdometry,
+    def __init__(self, config: MissionConfig, backend: RobotBackend, pose_source: PoseProvider,
                  navigator: CircuitNavigator, perception: Perception, start_finish: StartFinishConfig,
                  control_period_s: float):
         if not control_period_s > 0:
@@ -113,7 +114,7 @@ class MissionManager:
         check_mission_compatibility(config, navigator.config)
         self._config = config
         self._backend = backend
-        self._odometry = odometry
+        self._pose_source = pose_source
         self._navigator = navigator
         self._perception = perception
         self._start_finish = start_finish
@@ -168,7 +169,7 @@ class MissionManager:
         try:
             self._state = MissionState.WAIT_TRAFFIC_LIGHT
             start = self._start_finish
-            self._odometry.reset(Pose(start.x_m, start.y_m, start.yaw_rad))
+            self._pose_source.reset(Pose(start.x_m, start.y_m, start.yaw_rad))
             self._transition("none", MissionState.WAIT_TRAFFIC_LIGHT, "mission_started", now_s)
             self._read_status_and_update()
         except _FailsafeTrip as trip:
@@ -191,7 +192,7 @@ class MissionManager:
             raise RuntimeError("a missão ainda não começou: chame start()")
         if self._state in TERMINAL_STATES:
             self._stop_backend()
-            return TickResult(self._state, None, self._odometry.pose)
+            return TickResult(self._state, None, self._pose_source.pose)
         try:
             command = self._run_tick(now_s)
             if self._state in TERMINAL_STATES:
@@ -205,11 +206,11 @@ class MissionManager:
         except Exception as exc:
             self._enter_failsafe(FailsafeReason.UNEXPECTED_ERROR, now_s, repr(exc))
             raise
-        return TickResult(self._state, command, self._odometry.pose)
+        return TickResult(self._state, command, self._pose_source.pose)
 
     def _run_tick(self, now_s: float) -> DriveCommand:
         self._read_status_and_update()
-        pose = self._odometry.pose
+        pose = self._pose_source.pose
         perception_due = self._tick_index % self._perception_every_ticks == 0
         self._tick_index += 1
         match self._state:
@@ -234,7 +235,7 @@ class MissionManager:
         for flag, reason in CRITICAL_FLAGS:
             if flag in status.flags:
                 raise _FailsafeTrip(reason, f"flag {flag.name} no status seq={status.seq}")
-        self._odometry.update(status.enc_left_ticks, status.enc_right_ticks)
+        self._pose_source.update_from_status(status)
 
     @staticmethod
     def _guarded(action, *args) -> None:
@@ -329,6 +330,9 @@ class MissionManager:
         sample = self._perceive(now_s)
         if sample is None or sample.sign is None:
             return
+        LOGGER.debug("sign_vote stamp_s=%.3f reason=%s route=%s score=%.3f depth_m=%s", sample.stamp_s,
+                     sample.sign.reason, sample.sign.route.value if sample.sign.route else "-", sample.sign.score,
+                     "-" if sample.sign_depth_m is None else f"{sample.sign_depth_m:.3f}")
         route = self._vote.add(sample.sign, sample.sign_depth_m, sample.stamp_s)
         if route is not None:
             self._apply_sign(route, sample, now_s)
@@ -354,7 +358,7 @@ class MissionManager:
             self._mode = mode
             self._stale_since_s = now_s
             self._perception.invalidate()
-        pose = self._odometry.pose
+        pose = self._pose_source.pose
         self._emit(EventKind.TRANSITION, now_s, (
             ("from", from_name), ("to", to.name), ("reason", reason), ("leg", self._leg),
             ("corners_passed", self._corners_passed), ("x_m", pose.x_m), ("y_m", pose.y_m)))
@@ -365,7 +369,7 @@ class MissionManager:
         self._failsafe_reason = reason
         self._mode = PerceptionMode.OFF
         self._navigator.stop()
-        pose = self._odometry.pose
+        pose = self._pose_source.pose
         fields: list[tuple[str, str | int | float]] = [
             ("reason", reason.value), ("detail", detail), ("state_from", state_from.name),
             ("x_m", pose.x_m), ("y_m", pose.y_m)]

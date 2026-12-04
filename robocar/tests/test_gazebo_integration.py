@@ -10,7 +10,7 @@ from robocar.settings import CONFIG_DIR
 
 SCRIPT = CONFIG_DIR.parent / "tools" / "run_gazebo_mission.sh"
 MISSION_TIMEOUT_S = 600
-FINISHED_PATTERN = re.compile(r"RESULT state=FINISHED reason=- elapsed_s=[\d.]+ corners=4 exit=0")
+FINISHED_PATTERN = re.compile(r"RESULT state=FINISHED reason=- elapsed_s=[\d.]+ corners=10 exit=0")
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("ROBOCAR_GAZEBO") != "1" or importlib.util.find_spec("rclpy") is None,

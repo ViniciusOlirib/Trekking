@@ -14,17 +14,23 @@ from robocar.signs.detector import Route, SignObservation
 from robocar.traffic_light import StartLightState, StartPhase
 
 GREEN_AT_S = 1.0
-MAX_MISSION_TIME_S = 60.0
+MAX_MISSION_TIME_S = 120.0
 SIGN_BOX_PX = (400.0, 100.0, 500.0, 200.0)
 SIGN_DEPTH_M = 1.5
 SIGN_SCORE = 0.9
-ROUTE_AT_TARGET_XY = {(-1.0, 4.0): Route.LEFT, (-1.0, 1.1): Route.LEFT, (1.0, 1.1): Route.LEFT, (1.0, 4.0): Route.RIGHT}
-CORNERS_WITH_SIGN = 4
+ROUTE_AT_TARGET_XY = {
+    (1.0, 4.0): Route.NO_STRAIGHT, (1.0, 1.1): Route.RIGHT, (-1.0, 1.1): Route.STRAIGHT, (-6.0, 1.1): Route.LEFT,
+    (-6.0, -1.1): Route.NO_STRAIGHT, (-1.0, -1.1): Route.NO_RIGHT, (1.0, -1.1): Route.NO_LEFT,
+    (6.0, -1.1): Route.LEFT, (6.0, 1.1): Route.STRAIGHT, (6.0, 4.0): Route.LEFT,
+}
+CORNERS_WITH_SIGN = 10
 EXPECTED_EVENTS = [
     (EventKind.TRANSITION, "mission_started"),
     (EventKind.TRANSITION, "green_confirmed"),
     *[(EventKind.TRANSITION, "sign_window_entered"), (EventKind.SIGN_CONFIRMED, None),
       (EventKind.TRANSITION, "sign_confirmed"), (EventKind.CORNER_PASSED, None)] * CORNERS_WITH_SIGN,
+    (EventKind.TRANSITION, "sign_window_entered"),
+    (EventKind.TRANSITION, "sign_window_left"),
     (EventKind.TRANSITION, "finish_reached"),
 ]
 
@@ -88,7 +94,7 @@ def mission_run(bridge, vehicle, caplog):
     return run
 
 
-def test_the_whole_mission_finishes_at_the_start_line_after_four_corners_in_under_a_minute(mission_run):
+def test_the_whole_mission_finishes_at_the_start_line_after_ten_corners_in_under_two_minutes(mission_run):
     manager, _, _, _, elapsed_s, navigation, mission = mission_run
     finish = dict(manager.events[-1].fields)
     start = navigation.start_finish

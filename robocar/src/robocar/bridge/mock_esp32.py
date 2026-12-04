@@ -5,6 +5,7 @@ watchdog e gera ticks de encoder pela cinemática Ackermann. `MockEsp32Backend` 
 `Esp32I2cBackend` real ligado a esse dispositivo. A flag `ESTOP_ACTIVE` não é simulada,
 porque o contrato não define quando ela acende.
 """
+import dataclasses
 import errno
 import math
 from collections.abc import Callable
@@ -43,6 +44,8 @@ class MockEsp32Device:
                  initial_enc_ticks: tuple[int, int] = (0, 0)):
         self._bridge = bridge
         self._vehicle = vehicle
+        # O mock representa um carro já calibrado: a diferença das rodas segue a bitola efetiva da odometria.
+        self._calibrated_vehicle = dataclasses.replace(vehicle, track_width_rear_m=vehicle.odom_track_width_m)
         self._clock = clock
         self._mode = DriveMode.STOP_ESTOP
         self._a = 0.0
@@ -123,7 +126,7 @@ class MockEsp32Device:
 
     def _wheel_speeds_rad_s(self) -> tuple[float, float]:
         if self._mode is DriveMode.ACKERMANN_V_STEER:
-            return tuple(rear_wheel_speeds_rad_s(self._a, self._b, self._vehicle))
+            return tuple(rear_wheel_speeds_rad_s(self._a, self._b, self._calibrated_vehicle))
         if self._mode is DriveMode.VELOCITY_DIFF_RAD_S:
             return self._a, self._b
         return 0.0, 0.0

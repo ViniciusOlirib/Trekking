@@ -9,6 +9,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -162,11 +163,16 @@ def _open(path: Path) -> _Section:
 
 @dataclass(frozen=True)
 class VehicleConfig:
-    """Geometria e limites do carro. Distâncias em m, ângulos em rad, velocidades em m/s ou rad/s."""
+    """Geometria e limites do carro. Distâncias em m, ângulos em rad, velocidades em m/s ou rad/s.
+
+    `odom_track_width_m` é a bitola efetiva da odometria de rodas (calibrada, D36): só a integração do rumo a usa;
+    a cinemática e a verdade de campo ficam na geométrica `track_width_rear_m`.
+    """
     wheel_radius_m: float
     wheelbase_m: float
     track_width_rear_m: float
     track_width_front_m: float
+    odom_track_width_m: float
     max_steer_rad: float
     max_speed_m_s: float
     max_wheel_rad_s: float
@@ -198,6 +204,7 @@ def load_vehicle(path: Path = CONFIG_DIR / "vehicle.json") -> VehicleConfig:
         wheelbase_m=checked.number("wheelbase_m", gt=0),
         track_width_rear_m=checked.number("track_width_rear_m", gt=0),
         track_width_front_m=checked.number("track_width_front_m", gt=0),
+        odom_track_width_m=checked.number("odom_track_width_m", gt=0),
         max_steer_rad=checked.number("max_steer_rad", gt=0, le=math.pi / 2),
         max_speed_m_s=checked.number("max_speed_m_s", gt=0),
         max_wheel_rad_s=checked.number("max_wheel_rad_s", gt=0),
@@ -241,36 +248,75 @@ def load_bridge(path: Path = CONFIG_DIR / "bridge.json") -> BridgeConfig:
     return config
 
 
+class CmdVelType(str, Enum):
+    TWIST = "twist"
+    TWIST_STAMPED = "twist_stamped"
+
+
+@dataclass(frozen=True)
+class Ros2Config:
+    """Contrato ROS 2 do carro (`docs/contrato-ros2.md`). Tempos `_real_s` são de relógio do sistema, em s."""
+    cmd_vel_topic: str
+    cmd_vel_type: CmdVelType
+    odom_topic: str
+    startup_timeout_real_s: float
+    flush_real_s: float
+
+
+def _topic(root: _Section, key: str) -> str:
+    topic = root.text(key)
+    if not topic.startswith("/"):
+        raise root._fail(key, f"deve começar com '/', recebeu {topic!r}")
+    return topic
+
+
+def _cmd_vel_type(root: _Section) -> CmdVelType:
+    name = root.text("cmd_vel_type")
+    if name not in {kind.value for kind in CmdVelType}:
+        raise root._fail("cmd_vel_type", f"deve ser um de {sorted(kind.value for kind in CmdVelType)}, recebeu {name!r}")
+    return CmdVelType(name)
+
+
+def _ros2_link(root: _Section) -> Ros2Config:
+    return Ros2Config(
+        cmd_vel_topic=_topic(root, "cmd_vel_topic"),
+        cmd_vel_type=_cmd_vel_type(root),
+        odom_topic=_topic(root, "odom_topic"),
+        startup_timeout_real_s=root.number("startup_timeout_real_s", gt=0),
+        flush_real_s=root.number("flush_real_s", ge=0),
+    )
+
+
+def load_ros2(path: Path = CONFIG_DIR / "ros2.json") -> Ros2Config:
+    root = _open(path)
+    config = _ros2_link(root)
+    root.finish()
+    return config
+
+
 @dataclass(frozen=True)
 class GazeboConfig:
-    """Tópicos ROS 2 e nomes de juntas do modo Gazebo. Tempos `_real_s` são de relógio do sistema, em s."""
-    cmd_vel_topic: str
-    joint_states_topic: str
+    """Modo Gazebo: o contrato ROS 2 em `link` mais `/clock`, imagens e o mundo. Tempos `_real_s` são de relógio do sistema, em s."""
+    link: Ros2Config
     clock_topic: str
     color_topic: str
     depth_topic: str
-    left_rear_joint: str
-    right_rear_joint: str
     world_name: str
-    startup_timeout_real_s: float
     link_timeout_real_s: float
-    flush_real_s: float
 
 
 def load_gazebo(path: Path = CONFIG_DIR / "gazebo.json") -> GazeboConfig:
     root = _open(path)
+    link = _ros2_link(root)
+    if link.cmd_vel_type is not CmdVelType.TWIST:
+        raise ConfigError(f"{path.name}: cmd_vel_type deve ser 'twist': a ponte do launch publica geometry_msgs/Twist")
     config = GazeboConfig(
-        cmd_vel_topic=root.text("cmd_vel_topic"),
-        joint_states_topic=root.text("joint_states_topic"),
-        clock_topic=root.text("clock_topic"),
-        color_topic=root.text("color_topic"),
-        depth_topic=root.text("depth_topic"),
-        left_rear_joint=root.text("left_rear_joint"),
-        right_rear_joint=root.text("right_rear_joint"),
+        link=link,
+        clock_topic=_topic(root, "clock_topic"),
+        color_topic=_topic(root, "color_topic"),
+        depth_topic=_topic(root, "depth_topic"),
         world_name=root.text("world_name"),
-        startup_timeout_real_s=root.number("startup_timeout_real_s", gt=0),
         link_timeout_real_s=root.number("link_timeout_real_s", gt=0),
-        flush_real_s=root.number("flush_real_s", ge=0),
     )
     root.finish()
     return config
@@ -326,8 +372,8 @@ class TrafficLightConfig:
     transition_timeout_s: float
     hsv_ranges: ColorTriplet[tuple[HsvRange, ...]]
     morph_kernel_px: int
-    min_area_px2: float
-    min_circularity: float
+    min_area_px2: ColorTriplet[float]
+    min_circularity: ColorTriplet[float]
     aspect_ratio: tuple[float, float]
     tracking_tolerance_factor: float
     tracking_min_tolerance_px: float
@@ -351,6 +397,14 @@ def _hsv_ranges(section: _Section, key: str) -> tuple[HsvRange, ...]:
     return tuple(ranges)
 
 
+def _color_numbers(root: _Section, key: str, **bounds: float) -> ColorTriplet[float]:
+    section = root.section(key)
+    values = ColorTriplet(section.number("red", **bounds), section.number("yellow", **bounds),
+                          section.number("green", **bounds))
+    section.finish()
+    return values
+
+
 def load_traffic_light(path: Path = CONFIG_DIR / "traffic_light.json") -> TrafficLightConfig:
     root = _open(path)
     frames = root.section("confirm_frames")
@@ -366,8 +420,8 @@ def load_traffic_light(path: Path = CONFIG_DIR / "traffic_light.json") -> Traffi
         transition_timeout_s=root.number("transition_timeout_s", gt=0),
         hsv_ranges=hsv_ranges,
         morph_kernel_px=root.integer("morph_kernel_px", ge=1),
-        min_area_px2=root.number("min_area_px2", gt=0),
-        min_circularity=root.number("min_circularity", gt=0, le=1),
+        min_area_px2=_color_numbers(root, "min_area_px2", gt=0),
+        min_circularity=_color_numbers(root, "min_circularity", gt=0, le=1),
         aspect_ratio=root.ordered_pair("aspect_ratio", gt=0),
         tracking_tolerance_factor=root.number("tracking_tolerance_factor", gt=0),
         tracking_min_tolerance_px=root.number("tracking_min_tolerance_px", gt=0),

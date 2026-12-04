@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 import cv2
 
-from .settings import CONFIG_DIR, TrafficLightConfig, load_camera, load_traffic_light
+from .settings import CONFIG_DIR, ColorTriplet, TrafficLightConfig, load_camera, load_traffic_light
 from .traffic_light import LampColor, StartLightState, StartPhase, TrafficLightDetector
 
 LOGGER = logging.getLogger(__name__)
@@ -65,7 +65,7 @@ def draw_overlay(frame, detector: TrafficLightDetector, state: StartLightState, 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Detector de semáforo - RoboCar Race 2026")
     parser.add_argument("--camera-index", type=int, default=0, help="Índice da webcam USB")
-    parser.add_argument("--min-area-px2", type=float, help="Substitui min_area_px2 de config/traffic_light.json")
+    parser.add_argument("--min-area-px2", type=float, help="Substitui min_area_px2 das 3 cores em config/traffic_light.json")
     args = parser.parse_args(argv)
     if args.min_area_px2 is not None and args.min_area_px2 <= 0:
         parser.error("--min-area-px2 deve ser maior que zero")
@@ -73,7 +73,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     config = load_traffic_light(CONFIG_DIR / "traffic_light.json")
     if args.min_area_px2 is not None:
-        config = dataclasses.replace(config, min_area_px2=args.min_area_px2)
+        config = dataclasses.replace(config, min_area_px2=ColorTriplet(args.min_area_px2, args.min_area_px2,
+                                                                         args.min_area_px2))
     camera_config = load_camera(CONFIG_DIR / "camera.json")
     capture = cv2.VideoCapture(args.camera_index)
     if not capture.isOpened():

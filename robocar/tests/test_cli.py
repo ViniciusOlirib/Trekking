@@ -10,6 +10,7 @@ from time import monotonic
 import pytest
 
 import robocar.__main__ as cli
+from robocar.mission import MissionState
 from robocar.settings import CONFIG_DIR
 
 ROOT = CONFIG_DIR.parent
@@ -80,7 +81,7 @@ def test_mock_in_simulated_time_finishes_with_the_summary_line():
     completed = run_cli("--mode", "mock", "--time", "sim")
     match, line = result_line(completed.stdout)
     assert completed.returncode == 0, completed.stderr
-    assert match and match.group(1) == "FINISHED" and match.group(2) == "-" and match.group(4) == "4"
+    assert match and match.group(1) == "FINISHED" and match.group(2) == "-" and match.group(4) == "10"
     assert line.endswith("exit=0 esp32_mode=STOP_ESTOP")
 
 
@@ -90,10 +91,16 @@ def test_check_config_mock_lists_the_validated_files_and_exits_0():
     assert completed.stdout.splitlines()[-1] == "CONFIG OK" and "vehicle_sim.json OK" in completed.stdout
 
 
-def test_check_config_esp32_names_the_three_missing_vehicle_values_and_exits_2():
-    completed = run_cli("--mode", "esp32", "--check-config")
+def test_check_config_esp32_names_the_three_missing_vehicle_values_and_exits_2(config_dir_with_pending_vehicle):
+    completed = run_cli("--mode", "esp32", "--check-config", "--config-dir", str(config_dir_with_pending_vehicle))
     assert completed.returncode == 2
     assert completed.stderr.startswith("CONFIG ERROR") and all(key in completed.stderr for key in LIMIT_CONFIG_KEYS)
+
+
+def test_check_config_esp32_with_the_real_vehicle_exits_0():
+    completed = run_cli("--mode", "esp32", "--check-config")
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.splitlines()[-1] == "CONFIG OK" and "vehicle.json OK" in completed.stdout
 
 
 def test_check_config_rejects_a_sign_confidence_below_the_detector_threshold(tmp_path):
@@ -115,6 +122,8 @@ def test_check_config_rejects_a_sign_confidence_below_the_detector_threshold(tmp
     ["--mode", "esp32", "--time", "sim"],
     ["--mode", "esp32", "--scenario", "x.json"],
     ["--mode", "gazebo", "--time", "sim"],
+    ["--mode", "ros2", "--time", "sim"],
+    ["--mode", "ros2", "--scenario", "x.json"],
     ["--mode", "mock", "--max-duration-s", "0"],
 ])
 def test_usage_errors_exit_with_2_before_anything_is_built(argv):
@@ -123,25 +132,34 @@ def test_usage_errors_exit_with_2_before_anything_is_built(argv):
     assert exit_info.value.code == 2
 
 
-def test_the_esp32_mode_refuses_to_run_without_yes_when_stdin_is_not_interactive(monkeypatch, capsys):
-    monkeypatch.setattr(cli, "build_esp32_app", lambda *args: pytest.fail("o hardware não pode ser montado"))
+@pytest.mark.parametrize("mode, builder", [("esp32", "build_esp32_app"), ("ros2", "build_ros2_app")])
+def test_the_real_car_modes_refuse_to_run_without_yes_when_stdin_is_not_interactive(monkeypatch, capsys, mode,
+                                                                                    builder):
+    monkeypatch.setattr(cli, builder, lambda *args: pytest.fail("o carro não pode ser montado"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
-    assert cli.main(["--mode", "esp32"]) == 2
+    assert cli.main(["--mode", mode]) == 2
     assert "--yes" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("mode", ["esp32", "ros2"])
 @pytest.mark.parametrize("answer, expected_exit", [("SIM", 0), ("nao", 2), ("sim", 2)])
-def test_the_esp32_confirmation_needs_the_exact_word(monkeypatch, answer, expected_exit):
+def test_the_real_car_confirmation_needs_the_exact_word(monkeypatch, mode, answer, expected_exit):
     monkeypatch.setattr(cli, "_run", lambda args: 0)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr("builtins.input", lambda prompt: answer)
-    assert cli.main(["--mode", "esp32"]) == expected_exit
+    assert cli.main(["--mode", mode]) == expected_exit
 
 
-def test_yes_skips_the_confirmation(monkeypatch):
+@pytest.mark.parametrize("mode", ["esp32", "ros2"])
+def test_yes_skips_the_confirmation(monkeypatch, mode):
     monkeypatch.setattr(cli, "_run", lambda args: 0)
     monkeypatch.setattr("builtins.input", lambda prompt: pytest.fail("não deveria perguntar"))
-    assert cli.main(["--mode", "esp32", "--yes"]) == 0
+    assert cli.main(["--mode", mode, "--yes"]) == 0
+
+
+def test_the_result_line_has_no_esp32_mode_outside_the_mock():
+    summary = cli.RunSummary(MissionState.FINISHED, None, 12.0, 4, 0, None)
+    assert cli._format_result(summary) == "RESULT state=FINISHED reason=- elapsed_s=12.00 corners=4 exit=0"
 
 
 def test_sigterm_in_real_time_stops_the_car_and_exits_with_3():
@@ -181,8 +199,9 @@ def test_the_mock_mode_never_imports_torch_smbus2_or_pyrealsense2(argv):
 
 
 
-def test_check_config_gazebo_without_ros_exits_2_with_the_source_hint():
-    completed = run_cli("--mode", "gazebo", "--check-config")
+@pytest.mark.parametrize("mode", ["ros2", "gazebo"])
+def test_check_config_of_the_ros_modes_without_ros_exits_2_with_the_source_hint(mode):
+    completed = run_cli("--mode", mode, "--check-config")
     assert completed.returncode == 2
     assert "source /opt/ros/jazzy/setup.bash" in completed.stderr
 

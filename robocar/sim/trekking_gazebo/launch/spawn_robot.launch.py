@@ -33,6 +33,13 @@ def generate_launch_description():
         description='true: servidor sem interface grafica, com renderizacao sem tela'
     )
 
+    gui_render_engine = LaunchConfiguration('gui_render_engine')
+    declare_gui_engine_cmd = DeclareLaunchArgument(
+        'gui_render_engine',
+        default_value='ogre2',
+        description='Motor de render da interface grafica (ogre ou ogre2); ogre nao mostra as texturas PBR das placas'
+    )
+
     # Environment variables
     set_env_vars = launch.actions.AppendEnvironmentVariable(
         'GZ_SIM_RESOURCE_PATH',
@@ -47,7 +54,7 @@ def generate_launch_description():
     gz_sim_launch = os.path.join(gazebo_ros_pkg, 'launch', 'gz_sim.launch.py')
     gazebo = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(gz_sim_launch),
-        launch_arguments={'gz_args': ['-r -v4 --render-engine ogre ', world]}.items(),
+        launch_arguments={'gz_args': ['-r -v4 --render-engine ', gui_render_engine, ' ', world]}.items(),
         condition=UnlessCondition(headless)
     )
     gazebo_headless = IncludeLaunchDescription(
@@ -117,6 +124,7 @@ def generate_launch_description():
         set_models_path,
         declare_world_cmd,
         declare_headless_cmd,
+        declare_gui_engine_cmd,
         gazebo,
         gazebo_headless,
         robot_state_publisher,

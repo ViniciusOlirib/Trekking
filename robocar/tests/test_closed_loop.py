@@ -9,7 +9,8 @@ from robocar.settings import CONFIG_DIR, load_navigation
 from robocar.signs.detector import Route
 
 MAX_SIM_TIME_S = 20.0
-LEFT_EXIT_XY = (-1.0, 1.1)
+FIRST_CORNER_XY = (1.0, 4.0)
+LEFT_EXIT_XY = (1.0, 1.1)
 
 
 class SimClock:
@@ -54,10 +55,9 @@ class ClosedLoop:
 def test_car_drives_from_start_to_corner_one_in_under_20_simulated_seconds(bridge, vehicle):
     loop = ClosedLoop(bridge, vehicle)
     step, elapsed_s = loop.run_until_corner(MAX_SIM_TIME_S)
-    first_corner = loop.config.waypoints[0]
     pose = loop.odometry.pose
-    assert step.target == first_corner
-    assert math.hypot(pose.x_m - first_corner.x_m, pose.y_m - first_corner.y_m) < loop.config.corner_turn_radius_m
+    assert (step.target.x_m, step.target.y_m) == FIRST_CORNER_XY
+    assert math.hypot(pose.x_m - FIRST_CORNER_XY[0], pose.y_m - FIRST_CORNER_XY[1]) < loop.config.corner_turn_radius_m
     assert elapsed_s < MAX_SIM_TIME_S
 
 

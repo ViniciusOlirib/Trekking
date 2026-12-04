@@ -4,9 +4,11 @@
 
 - **Com placa aplicada** (`set_sign` antes da chegada): o navegador passa a esquina no mesmo `update`. O passo sai em `DRIVING`, com `passed_corner` = a esquina deixada e `target` = a seguinte. Não há parada.
 - **Sem placa:** ao chegar, o passo sai em `CORNER_REACHED` com `STOP_COMMAND`. Cada `update` repete isso até `set_sign`. Depois, o próximo `update` avança e guia.
-- **Esquina final:** só termina em `FINISHED` quando `loop` é falso, é o último índice e `target == waypoints[-1]`. Uma saída de placa no fim da lista é esquina comum: sem placa, espera.
-- **Segundo `set_sign` na mesma esquina** levanta `RuntimeError`. O estado `_sign_applied` zera ao avançar.
-- **Chegada** a uma esquina intermediária usa `corner_turn_radius_m` (0,28 m). Na malha fechada, o carro declara a chegada a cerca de 0,276 m do alvo.
+- **A placa escolhe a saída.** Placa obrigatória força a manobra. Placa de proibição tira uma manobra, e fica a de menor caminho até o próximo ponto de passagem, sem retorno e dentro da grade. Empate: `prohibition_priority`.
+- **Chegada é a última posição de `waypoints`** (a largada). O passo sai em `FINISHED` quando o carro entra em `goal_tolerance_m` (0,18 m). A largada pode ficar no meio de uma rua: ela vira alvo quando a saída escolhida passa por ela.
+- **Chegada não recebe placa.** `set_sign` na chegada levanta `RuntimeError`, assim como um segundo `set_sign` na mesma esquina. O estado `_sign_applied` zera ao avançar.
+- **Chegada a uma esquina intermediária** usa `corner_turn_radius_m` (0,28 m).
 - `set_sign` só vale em `DRIVING` ou `CORNER_REACHED`. Fora desses estados levanta `RuntimeError`.
+- `loop=true` é recusado no construtor: a rota termina na chegada.
 - O construtor recusa `cruise_speed_m_s` acima de `max_speed_m_s`, e `corner_speed_m_s` acima de `cruise_speed_m_s`.
 - Quem decide quando chamar `set_sign` e o que fazer quando a espera estoura é a máquina da missão (`memory/mission/fsm-gotchas.md`).

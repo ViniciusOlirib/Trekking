@@ -5,7 +5,7 @@ from typing import Protocol
 
 from ..camera.source import CameraSource, CameraTimeoutError, Frame, median_depth_m
 from ..settings import CameraConfig
-from ..signs.detector import SignDetector, SignObservation
+from ..signs.detector import LABEL_TO_ROUTE, Detection, SignDetector, SignObservation
 from ..traffic_light import StartLightState, TrafficLightDetector
 
 
@@ -60,11 +60,49 @@ class DetectorProcessor:
         if mode is PerceptionMode.TRAFFIC_LIGHT:
             return PerceptionSample(frame.stamp_s, self._light_detector.update(frame.bgr, frame.stamp_s), None, None)
         observation = self._sign_detector.detect(frame.bgr)
-        depth_m = None
-        if observation.selected_box is not None:
-            depth_m = median_depth_m(frame, observation.selected_box, self._camera_config.depth_box_center_fraction,
-                                     self._camera_config.min_valid_depth_pixels)
+        observation, depth_m = self._nearest_sign(frame, observation)
         return PerceptionSample(frame.stamp_s, None, observation, depth_m)
+
+    def _nearest_sign(self, frame: Frame, observation: SignObservation) -> tuple[SignObservation, float | None]:
+        """Entre as detecções aceitas na ROI, fica a placa mais próxima (D37).
+
+        O `SignDetector` descarta o quadro (`ambiguous`) quando duas placas de rotas diferentes passam do limiar, e a
+        placa da esquina seguinte, alinhada atrás da atual, divide os votos. Aqui vale a de menor profundidade mediana;
+        sem profundidade válida em nenhuma, a de maior área de caixa; empate, a de maior score. Sem `roi`/`confidence`
+        no detector (roteirizado) ou sem detecção aceita, devolve o que o detector deu.
+        """
+        roi = getattr(self._sign_detector, "roi", None)
+        confidence = getattr(self._sign_detector, "confidence", None)
+        if observation.reason not in ("accepted", "ambiguous") or roi is None or confidence is None:
+            return observation, self._depth_m(frame, observation.selected_box)
+        height, width = frame.bgr.shape[:2]
+        accepted = [d for d in observation.detections
+                    if d.score >= confidence
+                    and roi[0] <= (d.box[0] + d.box[2]) / (2 * width) <= roi[2]
+                    and roi[1] <= (d.box[1] + d.box[3]) / (2 * height) <= roi[3]]
+        if not accepted:
+            return observation, self._depth_m(frame, observation.selected_box)
+        depths = [self._depth_m(frame, d.box) for d in accepted]
+        best = min(range(len(accepted)), key=lambda i: _nearest_key(accepted[i], depths[i]))
+        chosen = accepted[best]
+        selected = SignObservation(LABEL_TO_ROUTE[chosen.label], chosen.score, "accepted", observation.detections,
+                                   chosen.box)
+        return selected, depths[best]
+
+    def _depth_m(self, frame: Frame, box: tuple[float, float, float, float] | None) -> float | None:
+        if box is None:
+            return None
+        return median_depth_m(frame, box, self._camera_config.depth_box_center_fraction,
+                              self._camera_config.min_valid_depth_pixels)
+
+
+def _nearest_key(detection: Detection, depth_m: float | None) -> tuple[int, float, float, float]:
+    """Menor profundidade primeiro; sem profundidade, depois, maior área; empate, maior score."""
+    x0, y0, x1, y1 = detection.box
+    area = (x1 - x0) * (y1 - y0)
+    if depth_m is None:
+        return 1, 0.0, -area, -detection.score
+    return 0, depth_m, 0.0, -detection.score
 
 
 class InlinePerception:

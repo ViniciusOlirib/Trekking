@@ -6,4 +6,3 @@
 - Para corrigir só a ordem: `.venv/bin/python -m ruff check --fix --no-cache <arquivo>`, e confira que o diff contém só linhas de import e em branco.
 - Não acrescente `ignore` nem `per-file-ignores` para silenciar regra. Isso enfraquece a checagem (AGENT 1.4).
 - Rode o lint com `.venv/bin/python -m ruff check src tests --no-cache`. Sem `--no-cache`, o ruff cria `.ruff_cache` dentro de `robocar/`, e esse diretório entra no `git status`.
-- O `README.md` ainda mostra o comando sem `--no-cache`. Ao tocar no README, corrija isso.

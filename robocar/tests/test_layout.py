@@ -8,13 +8,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src"
 CONFIGS = ("vision.json", "navigation.json", "vehicle.json", "vehicle_sim.json", "bridge.json", "camera.json",
-           "traffic_light.json", "mission.json", "gazebo.json", "scenarios/mock_default.json",
+           "traffic_light.json", "mission.json", "gazebo.json", "ros2.json", "scenarios/mock_default.json",
            "scenarios/gazebo_default.json")
 FORBIDDEN_TOKENS = ("serial", "ttyACM", '"T1 ')
 CORE_FILES = ("kinematics.py", "odometry.py", "navigation.py", "traffic_light.py", "signs/*.py")
+ROS_PACKAGES = ("rclpy", "nav_msgs", "geometry_msgs", "sensor_msgs", "rosgraph_msgs")
 MISSION_FORBIDDEN_TOP_LEVEL = ("smbus2", "pyrealsense2", "rclpy")
 MISSION_INDEPENDENT_FILES = ("traffic_light.py", "navigation.py", "odometry.py", "signs/*.py")
-CONCRETE_BACKENDS = ("robocar.bridge.esp32_i2c", "robocar.bridge.mock_esp32", "robocar.camera.realsense")
+CONCRETE_BACKENDS = ("robocar.bridge.esp32_i2c", "robocar.bridge.mock_esp32", "robocar.bridge.ros2",
+                     "robocar.camera.realsense")
 MODULES = [
     "robocar.signs", "robocar.traffic_light", "robocar.traffic_light_cli", "robocar.navigation",
     "robocar.image_input", "robocar.settings", "robocar.kinematics", "robocar.odometry",
@@ -22,7 +24,7 @@ MODULES = [
     "robocar.bridge.mock_esp32", "robocar.camera.source", "robocar.camera.realsense",
     "robocar.mission", "robocar.mission.manager", "robocar.mission.perception", "robocar.mission.runner",
     "robocar.mission.sign_vote", "robocar.mission.threaded_perception", "robocar.offline",
-    "robocar.bridge.gazebo", "robocar.camera.gazebo", "robocar.gazebo_harness", "robocar.gazebo_truth",
+    "robocar.bridge.gazebo", "robocar.bridge.ros2", "robocar.pose", "robocar.camera.gazebo", "robocar.gazebo_harness", "robocar.gazebo_truth",
     "robocar.app", "robocar.__main__",
 ]
 
@@ -67,12 +69,15 @@ def test_vision_manifest_path_exists():
     assert (ROOT / vision["sign_detector"]["manifest"]).is_file()
 
 
-def test_vehicle_config_has_defined_wheel_radius_and_todo_placeholders():
+def test_vehicle_config_has_the_confirmed_limits_and_a_todo_note_on_every_key():
     vehicle = json.loads((ROOT / "config/vehicle.json").read_text(encoding="utf-8"))
     assert vehicle["wheel_radius_m"]["value"] == 0.0325
+    assert (vehicle["max_wheel_rad_s"]["value"], vehicle["max_speed_m_s"]["value"],
+            vehicle["encoder_ticks_per_rev"]["value"]) == (21.99, 0.715, 937)
     for key in ("max_speed_m_s", "max_wheel_rad_s", "encoder_ticks_per_rev"):
-        assert vehicle[key]["value"] is None
         assert vehicle[key]["todo"]
+    assert vehicle["odom_track_width_m"]["value"] == vehicle["track_width_rear_m"]["value"]
+    assert "calibrar na pista" in vehicle["odom_track_width_m"]["todo"]
     for entry in vehicle.values():
         assert set(entry) == {"value", "todo"}
 
@@ -80,6 +85,8 @@ def test_vehicle_config_has_defined_wheel_radius_and_todo_placeholders():
 @pytest.mark.parametrize("relative", [
     "firmware/trekking-firmware-ESP32",
     "models/signs/manifest.json",
+    "assets/signs/placas_prova.png",
+    "assets/signs/README.md",
     "sim/trekking_gazebo/worlds/trekking.sdf",
     "sim/trekking_gazebo/launch/spawn_robot.launch.py",
     "sim/robot_description/urdf/robot.urdf.xacro",
@@ -88,9 +95,11 @@ def test_vehicle_config_has_defined_wheel_radius_and_todo_placeholders():
     "config/vehicle_sim.json",
     "config/scenarios/mock_default.json",
     "config/gazebo.json",
+    "config/ros2.json",
     "config/scenarios/gazebo_default.json",
     "requirements-gazebo.txt",
     "tools/run_gazebo_mission.sh",
+    "tools/encoder_odom_node.py",
     "sim/trekking_gazebo/worlds/trekking_mission.sdf",
     "sim/trekking_gazebo/models",
     "docs/checklist-pista.md",
@@ -125,18 +134,26 @@ def test_pyrealsense2_is_imported_only_by_the_realsense_camera():
     assert importers == {"camera/realsense.py"}
 
 
-def test_rclpy_is_imported_only_by_the_gazebo_transport_and_only_inside_a_function():
+def test_ros_is_imported_only_by_the_ros2_transport_and_only_inside_a_function():
     importers = {path.relative_to(SRC / "robocar").as_posix() for path in (SRC / "robocar").rglob("*.py")
-                 if any(name.split(".")[0] == "rclpy" for name in imported_names(path))}
-    assert importers == {"bridge/gazebo.py"}
-    tree = ast.parse((SRC / "robocar/bridge/gazebo.py").read_text(encoding="utf-8"))
+                 if any(name.split(".")[0] in ROS_PACKAGES for name in imported_names(path))}
+    assert importers == {"bridge/ros2.py"}
+    tree = ast.parse((SRC / "robocar/bridge/ros2.py").read_text(encoding="utf-8"))
     assert not [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))
-                and any(name.split(".")[0] == "rclpy" for name in imported_names_of(node))]
+                and any(name.split(".")[0] in ROS_PACKAGES for name in imported_names_of(node))]
 
 
-def test_the_gazebo_harness_does_not_import_ros():
-    names = imported_names(SRC / "robocar/gazebo_harness.py")
-    assert not [name for name in names if name.split(".")[0] in ("rclpy", "rosgraph_msgs", "sensor_msgs")]
+@pytest.mark.parametrize("relative", ["gazebo_harness.py", "pose.py", "odometry.py", "bridge/backend.py",
+                                      "bridge/gazebo.py"])
+def test_ros_free_modules_do_not_import_ros(relative):
+    names = imported_names(SRC / "robocar" / relative)
+    assert not [name for name in names if name.split(".")[0] in ROS_PACKAGES]
+
+
+def test_the_mission_package_does_not_import_ros():
+    offenders = [f"{path.name}: {name}" for path in (SRC / "robocar/mission").glob("*.py")
+                 for name in imported_names(path) if name.split(".")[0] in ROS_PACKAGES]
+    assert offenders == []
 
 
 def test_core_modules_do_not_import_concrete_backends():

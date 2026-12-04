@@ -1,4 +1,4 @@
-"""CLI da missão: `python -m robocar --mode {mock,gazebo,esp32}`. Só lê argumentos, instala sinais e imprime o resumo."""
+"""CLI da missão: `python -m robocar --mode {mock,esp32,ros2,gazebo}`. Só lê argumentos, instala sinais e imprime o resumo."""
 import argparse
 import logging
 import signal
@@ -19,6 +19,7 @@ from .app import (
     build_esp32_app,
     build_gazebo_app,
     build_mock_app,
+    build_ros2_app,
     check_config,
     run_app,
 )
@@ -29,20 +30,21 @@ LOGGER = logging.getLogger(__name__)
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 CONFIRMATION_WORD = "SIM"
+REAL_CAR_MODES = ("esp32", "ros2")
 HANDLED_SIGNALS = (signal.SIGINT, signal.SIGTERM)
 NO_REASON = "-"
 
 
 def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="python -m robocar", description="Missão do carro: semáforo, placas e esquinas.")
-    parser.add_argument("--mode", choices=MODES, default="mock", help="mock: ESP32 simulado; gazebo: simulador (exige ROS 2 e Gazebo no ar); esp32: carro real")
+    parser.add_argument("--mode", choices=MODES, default="mock", help="mock: ESP32 simulado; esp32: carro real por I2C; ros2: carro real pelo contrato ROS 2 (/cmd_vel, /odom); gazebo: simulador (exige ROS 2 e Gazebo no ar)")
     parser.add_argument("--check-config", action="store_true", help="valida os JSONs do modo e sai, sem acionar nada")
     parser.add_argument("--time", choices=TIME_MODES, default="real", dest="time_mode",
                         help="real: relógio do sistema; sim: relógio simulado e determinístico (só mock)")
     parser.add_argument("--scenario", type=Path, help="roteiro do mock ou do gazebo (padrão: scenarios/<modo>_default.json)")
     parser.add_argument("--max-duration-s", type=float, help="limite de tempo da missão, em s")
     parser.add_argument("--config-dir", type=Path, default=CONFIG_DIR, help="pasta dos JSONs")
-    parser.add_argument("--yes", action="store_true", help="dispensa a confirmação do modo esp32")
+    parser.add_argument("--yes", action="store_true", help="dispensa a confirmação dos modos esp32 e ros2")
     parser.add_argument("--log-level", choices=LOG_LEVELS, default="INFO")
     args = parser.parse_args(argv)
     if args.time_mode == "sim" and args.mode != "mock":
@@ -55,18 +57,20 @@ def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 
 
 def _confirmed(args: argparse.Namespace) -> bool:
-    if args.mode != "esp32" or args.yes:
+    if args.mode not in REAL_CAR_MODES or args.yes:
         return True
     if not sys.stdin.isatty():
-        print("O modo esp32 move o carro real: sem terminal interativo, passe --yes.", file=sys.stderr)
+        print(f"O modo {args.mode} move o carro real: sem terminal interativo, passe --yes.", file=sys.stderr)
         return False
-    answer = input(f"O modo esp32 move o carro real. Digite {CONFIRMATION_WORD} para continuar: ")
+    answer = input(f"O modo {args.mode} move o carro real. Digite {CONFIRMATION_WORD} para continuar: ")
     return answer.strip() == CONFIRMATION_WORD
 
 
 def _build_app(args: argparse.Namespace, stop_event: threading.Event) -> MissionApp:
     if args.mode == "esp32":
         return build_esp32_app(args.config_dir, PROJECT_DIR, stop_event, args.max_duration_s)
+    if args.mode == "ros2":
+        return build_ros2_app(args.config_dir, PROJECT_DIR, stop_event, args.max_duration_s)
     if args.mode == "gazebo":
         scenario_path = args.scenario or args.config_dir / DEFAULT_GAZEBO_SCENARIO
         return build_gazebo_app(args.config_dir, PROJECT_DIR, scenario_path, stop_event, args.max_duration_s)

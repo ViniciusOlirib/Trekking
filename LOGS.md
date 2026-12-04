@@ -41,3 +41,15 @@ At most three bullets per entry. A part of the third bullet that does not apply 
 - A missão roda no Gazebo Harmonic com o mesmo núcleo, com placas roteirizadas (o detector ainda não lê as azuis), e termina em `FINISHED` com 4 esquinas. A pose real fica a 0,35 m da largada, com erro de odometria de até 0,10 m e folga de 0,285 m até o meio-fio. Os 537 testes offline levam cerca de 36 s, sem ROS.
 - Revisão 2 foi retrabalho: a revisão 1 dava `FINISHED` só pela odometria, e o carro batia no meio-fio. A causa era a colisão cilíndrica das rodas, que deixava a curva 4,2% mais aberta; esferas corrigiram. Passou a valer o critério de verdade de campo, com a pose real do Gazebo.
 - M5 concluído, aguarda confirmação do humano. Emenda D27 aplicada ao `PROJECT.md`; D21 a D27 aprovadas. `L-005`, `L-006` e `L-008` resolvidos; `L-015` (placas azuis no YOLO) e `L-016` (fusão da IMU) adicionados.
+
+## Cycle 6, Contrato ROS 2 único, `--mode ros2` e `vehicle.json` real (2026-12-04)
+
+- Um contrato ROS 2 único (`/cmd_vel` e `/odom`) move o carro real pelo modo `--mode ros2`, e `vehicle.json` tem os valores medidos. No Gazebo, a pose vem do nó de encoders em `/wheel_odom`: chegada a 0,342 a 0,356 m da largada, erro máximo de 0,099 m por esquina, folga de 0,285 m, e SIGINT zera a velocidade em 1 s (A13). 610 testes em cerca de 37 s.
+- Bloqueios nas revisões 3 a 5: o `/odom` do plugin, cinemático, reprovou a verdade de campo em curva (chegada a 0,566 m, erro de pose de 0,624 m); o nó de encoders reprovou a porta de 0,02 m aos 90° (0,0354 m e 0,0281 m). Revisão 6: o humano fixou a porta do nó em 0,02 m na reta e 0,05 m aos 90°, e o ciclo passou.
+- M6 concluído, aguarda confirmação do humano. Emenda D28 aplicada; decisões D29 a D32 no ciclo, com o filtro verde da equipe (D32) configurável em `traffic_light.json`. `L-012` resolvido; `L-015` vai para o Cycle 7.
+
+## Cycle 7, Rota por objetivo, 10 placas no Gazebo e placas da prova (2026-12-04)
+
+- O carro chega à largada por uma rota por objetivo, em que cada placa escolhe a saída da esquina, e o detector real lê as 6 placas da prova nas 10 esquinas do Gazebo. Três voltas com `--signs detector` terminam em `FINISHED`, com as 10 placas confirmadas iguais ao gabarito, chegada a 0,204 a 0,207 m (limite 0,40 m) e erro máximo por esquina de 0,070 a 0,071 m (limite 0,30 m). A interface do Gazebo mostra as placas com `--gui-engine ogre2`.
+- Cinco revisões: a 1 parou no B4 por erro de rumo da odometria nas curvas (chegada a 0,49 a 0,50 m) e um `link_lost` na largada; a 2 calibrou a bitola efetiva e corrigiu o `link_lost`; a 3 recalibrou no perfil de curva da missão, porque a calibração a esterço fixo piorou a volta; a 4 pôs a chegada em 0,18 m, a bitola em 0,169 m e a interface em `ogre2`, porque o Ogre 1 escondia as placas; a 5 escolheu a placa mais próxima, porque placas alinhadas atrás dividiam os votos e o B5 parou na 9ª esquina.
+- M7 concluído, aguarda confirmação do humano. Decisões D33 a D37 no ciclo, e `finish_radius_m` 0,35 para 0,18 aprovado pelo humano. `L-015` resolvido.
